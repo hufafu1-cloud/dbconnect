@@ -1,0 +1,336 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DBPanda — 一条 SQL 打穿分库，改错了还能撤回的数据库管理工具</title>
+<meta name="description" content="DBPanda 是开源免费的桌面数据库管理工具：多库广播执行、跨库联邦查询、SQL 后悔药，支持 MySQL、PostgreSQL、Oracle、达梦、人大金仓、OceanBase 等 19 种数据库。提供 Windows、macOS、Linux 安装包下载。">
+<meta name="keywords" content="DBPanda,数据库管理工具,数据库客户端,Navicat 替代,国产数据库,达梦,人大金仓,OceanBase,分库分表,跨库查询">
+<meta name="theme-color" content="#f7faf3">
+<meta property="og:title" content="DBPanda — 专业数据库管理工具">
+<meta property="og:description" content="多库广播执行、跨库联邦查询、SQL 后悔药。全本地、无后端，开源免费。">
+<meta property="og:image" content="assets/logo.png">
+<link rel="icon" type="image/png" href="assets/favicon.png">
+<link rel="preload" href="assets/fonts/jetbrains-mono-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<a class="skip" href="#main">跳到正文</a>
+
+<header class="nav" id="nav">
+  <div class="wrap nav-in">
+    <a class="brand" href="#top" aria-label="DBPanda 首页">
+      <img src="assets/logo.png" alt="" width="34" height="34">
+      <span>DBPanda</span>
+    </a>
+    <nav class="nav-links" aria-label="主导航">
+      <a href="#features">功能</a>
+      <a href="#safety">生产保护</a>
+      <a href="#databases">支持的数据库</a>
+      <a href="#download">下载</a>
+      <a href="https://github.com/hufafu1-cloud/dbconnect" rel="noopener">GitHub</a>
+    </nav>
+    <a class="btn btn-sm" href="#download">免费下载</a>
+  </div>
+</header>
+
+<main id="main">
+
+<!-- ───────── 首屏 ───────── -->
+<section class="hero" id="top">
+  <div class="hero-bg" aria-hidden="true"></div>
+  <div class="wrap hero-in">
+    <div class="hero-copy">
+      <h1 class="headline" aria-label="一条 SQL 打穿 32 个分库。跨库也能 JOIN。改错了，还能撤回。">
+        <button type="button" class="hl" data-scene="0" aria-pressed="true">一条 SQL<br>打穿 32 个分库。<i class="hl-bar"></i></button>
+        <button type="button" class="hl" data-scene="1" aria-pressed="false">跨库也能 JOIN。<i class="hl-bar"></i></button>
+        <button type="button" class="hl" data-scene="2" aria-pressed="false">改错了，还能撤回。<i class="hl-bar"></i></button>
+      </h1>
+      <p class="lede">DBPanda 是一款开源免费的桌面数据库管理工具。日常的查询、建表、导入导出一样不少，另外解决了分库分表、跨库对账和手滑误操作这三件别的客户端不管的事。</p>
+      <div class="cta">
+        <a class="btn btn-lg" id="hero-dl" href="#download">
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 3v12m0 0-5-5m5 5 5-5M4 20h16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span id="hero-dl-text">下载 DBPanda</span>
+        </a>
+        <a class="btn btn-ghost btn-lg" href="https://github.com/hufafu1-cloud/dbconnect" rel="noopener">查看源码</a>
+      </div>
+      <ul class="facts">
+        <li><b data-version>v2.8.2</b> 最新版</li>
+        <li>MIT 开源，免费使用</li>
+        <li>Windows / macOS / Linux</li>
+      </ul>
+    </div>
+
+    <div class="demo-wrap">
+    <img class="peek" src="assets/logo.png" alt="" width="116" height="116">
+    <div class="win demo" id="demo" aria-label="功能演示动画">
+      <div class="win-bar">
+        <span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span class="win-title" id="demo-title">广播执行</span>
+        <span class="chip chip-warn" id="demo-chip">逐库独立执行，非原子操作</span>
+      </div>
+      <pre class="editor" aria-hidden="true"><code id="demo-code"></code><span class="caret"></span></pre>
+      <div class="stage" id="demo-stage" aria-live="off"></div>
+      <div class="win-status" id="demo-status">&nbsp;</div>
+    </div>
+    </div>
+  </div>
+</section>
+
+<!-- ───────── 数据库滚动带 ───────── -->
+<div class="strip" aria-hidden="true">
+  <div class="marquee" id="marquee">
+    <ul class="marquee-track">
+      <li>MySQL</li><li>PostgreSQL</li><li>Oracle</li><li>SQL Server</li><li>达梦 DM</li><li>人大金仓</li><li>OceanBase</li><li>openGauss</li><li>TiDB</li><li>PolarDB</li><li>ClickHouse</li><li>StarRocks</li><li>Apache Doris</li><li>Greenplum</li><li>MariaDB</li><li>SQLite</li><li>Redis</li><li>Elasticsearch</li><li>MongoDB</li>
+    </ul>
+  </div>
+</div>
+
+<!-- ───────── 真实界面 ───────── -->
+<section class="sec" id="features">
+  <div class="wrap">
+    <h2>下面是真实界面，不是效果图</h2>
+    <p class="sec-lede">每个功能都在界面上写明它做不到什么。跨库查询不是一致性快照，广播执行不是原子操作，这些话常驻在工具栏上，不是藏在文档里。</p>
+
+    <div class="tour">
+      <div class="tour-list" role="tablist" aria-label="功能截图">
+        <button role="tab" class="tour-tab" aria-selected="true" data-shot="federated">
+          <strong>跨库联邦查询</strong>
+          <span>用 <code>[连接.库.表]</code> 把不同连接、不同类型数据库里的表写进同一条 SQL。能下推的筛选条件交给源库执行，推不动的逐条说明原因。</span>
+        </button>
+        <button role="tab" class="tour-tab" aria-selected="false" data-shot="undo">
+          <strong>SQL 后悔药</strong>
+          <span>执行 UPDATE / DELETE 前，把将被改动的行原值加密存到本机。事后预览反向 SQL，选择性撤销；期间被别人改过的行默认跳过。</span>
+        </button>
+        <button role="tab" class="tour-tab" aria-selected="false" data-shot="profile">
+          <strong>列画像</strong>
+          <span>对整张表逐列统计空值率、去重数、Top 5 取值和数值分布。没写注释的状态字段有哪几个值，一眼看清。</span>
+        </button>
+        <button role="tab" class="tour-tab" aria-selected="false" data-shot="er">
+          <strong>ER 关系图</strong>
+          <span>按外键自动连线，表盒可拖拽、缩放、重新布局，导出 PNG 直接贴进设计文档。</span>
+        </button>
+      </div>
+      <figure class="win tour-view">
+        <div class="win-bar">
+          <span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
+          <span class="win-title" id="tour-title">跨库联邦查询</span>
+        </div>
+        <img id="tour-img" src="assets/shots/federated.webp" width="1141" height="708" alt="DBPanda 跨库联邦查询界面截图" loading="lazy">
+      </figure>
+    </div>
+
+    <div class="more">
+      <div class="more-item">
+        <span class="ico"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7M3 4v5h5M12 7v5l3 2"/></svg></span>
+        <div>
+        <h3>结构时光机</h3>
+        <p>这张表上周三长什么样、谁把 varchar(50) 改成了 varchar(20)。历次结构版本排成时间线，任选两版对比，迁移脚本和回滚脚本并排给出，可导出 Flyway / Liquibase。</p>
+        </div>
+      </div>
+      <div class="more-item">
+        <span class="ico"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4v16M17 4v16M3 8h8M13 16h8M3 14h4M17 8h4"/></svg></span>
+        <div>
+        <h3>多环境对比</h3>
+        <p>同一条查询发到 dev / test / prod，结果逐行比对，用来找环境之间的配置漂移。广播规则可以存成组，分库增减后自动重新展开。</p>
+        </div>
+      </div>
+      <div class="more-item">
+        <span class="ico"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8L12 3zM18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2z"/></svg></span>
+        <div>
+        <h3>AI 助手</h3>
+        <p>接入你自己的 DeepSeek、通义、智谱、OpenAI 或本地 Ollama，解释、优化、排查和生成 SQL。发送前明确告知哪些表名、列名会提交给接口。</p>
+        </div>
+      </div>
+      <div class="more-item">
+        <span class="ico"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h11a4 4 0 0 1 4 4v1M4 7l3-3M4 7l3 3M20 17H9a4 4 0 0 1-4-4v-1M20 17l-3-3M20 17l-3 3"/></svg></span>
+        <div>
+        <h3>从 Navicat 搬家</h3>
+        <p>导入 Navicat 导出的 .ncx 连接文件，密码、SSH 密钥口令一并迁移，导入时立即用系统安全存储重新加密。</p>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ───────── 生产保护 ───────── -->
+<section class="sec sec-alt" id="safety">
+  <div class="wrap safety">
+    <div class="safety-copy">
+      <h2>危险操作，必须有网兜着</h2>
+      <p class="sec-lede">把连接标记为「生产」之后，每一次有风险的操作都要走完这四步。拦截在主进程里强制执行，界面层绕不过去。</p>
+      <ol class="chain">
+        <li><strong>预检</strong><span>识别无 WHERE 的 DELETE、DROP、TRUNCATE 等高危语句，逐条列出。</span></li>
+        <li><strong>审批</strong><span>输入连接名并通过系统原生对话框确认。令牌 30 秒有效、只能用一次，且绑定这次操作的完整参数。</span></li>
+        <li><strong>审计</strong><span>谁在什么时候对哪个库执行了什么，本地留痕可查。</span></li>
+        <li><strong>可回滚</strong><span>被改动的行原值已存入后悔药，撤销时在一个事务里完成。</span></li>
+      </ol>
+    </div>
+
+    <div class="dialog" id="guard" aria-label="生产库二次确认演示">
+      <div class="dialog-head">
+        <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 4 2.8 20h18.4L12 4Zm0 6v5m0 2.5v.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        生产库危险操作，需要二次确认
+      </div>
+      <div class="dialog-body">
+        <p class="dialog-line"><span class="tag tag-prod">生产库</span>即将在「订单库-生产」上执行 2 条危险语句</p>
+        <div class="risk"><span class="tag tag-high">高危</span><b>整表删除：DELETE 缺少有效 WHERE 条件</b><code>DELETE FROM orders</code></div>
+        <div class="risk"><span class="tag tag-high">高危</span><b>清空表数据（TRUNCATE）</b><code>TRUNCATE TABLE logs</code></div>
+        <label for="guard-input">试一试：输入连接名 <b>订单库-生产</b> 才能继续</label>
+        <input id="guard-input" type="text" autocomplete="off" spellcheck="false" placeholder="在此输入连接名：订单库-生产">
+        <p class="guard-result" id="guard-result" role="status"></p>
+      </div>
+      <div class="dialog-foot">
+        <button type="button" class="dbtn" id="guard-cancel">取消</button>
+        <button type="button" class="dbtn dbtn-danger" id="guard-ok" disabled>确认执行</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="wrap local">
+    <h3>全本地，没有后端</h3>
+    <dl class="local-list">
+      <div><dt>不用注册账号</dt><dd>没有云端服务，连接配置、查询历史、审计记录都只在你的电脑上。</dd></div>
+      <div><dt>凭据走系统安全存储</dt><dd>数据库密码、SSH 密钥口令、AI 接口密钥用 Windows DPAPI / 系统钥匙串加密。安全存储不可用时拒绝保存，不会退回明文。</dd></div>
+      <div><dt>快照加密落盘</dt><dd>后悔药和结构历史用 AES-256-GCM 加密，按份数和天数自动清理。</dd></div>
+      <div><dt>SSH 指纹人工核验</dt><dd>首次连接跳板机显示主机密钥指纹，指纹变化时默认拒绝连接。</dd></div>
+    </dl>
+  </div>
+</section>
+
+<!-- ───────── 数据库 ───────── -->
+<section class="sec" id="databases">
+  <div class="wrap">
+    <h2>19 种数据库，一个客户端</h2>
+    <p class="sec-lede">国产数据库和分析型引擎不是附带支持。Oracle 不需要安装 Instant Client，所有网络型数据库都能走 SSH 隧道。</p>
+    <div class="dbs">
+      <div class="db-group">
+        <h3>通用关系型</h3>
+        <ul><li>MySQL</li><li>MariaDB</li><li>PostgreSQL</li><li>SQL Server</li><li>Oracle</li><li>SQLite</li></ul>
+      </div>
+      <div class="db-group">
+        <h3>国产与分布式</h3>
+        <ul><li>达梦 DM</li><li>人大金仓 KingbaseES</li><li>openGauss / GaussDB</li><li>OceanBase</li><li>TiDB</li><li>PolarDB</li></ul>
+      </div>
+      <div class="db-group">
+        <h3>分析型</h3>
+        <ul><li>ClickHouse</li><li>StarRocks</li><li>Apache Doris</li><li>Greenplum</li></ul>
+      </div>
+      <div class="db-group">
+        <h3>非关系型 <small>只读浏览</small></h3>
+        <ul><li>Redis</li><li>Elasticsearch / OpenSearch</li><li>MongoDB</li></ul>
+      </div>
+    </div>
+    <p class="note">瀚高、Vastbase、IvorySQL 等 PostgreSQL 兼容分支可直接用 PostgreSQL 类型连接。部分国产数据库的适配仍在真机验证中，遇到问题请到 <a href="https://github.com/hufafu1-cloud/dbconnect/issues" rel="noopener">GitHub Issues</a> 反馈。</p>
+
+    <h3 class="daily-h">日常要用的，一样不少</h3>
+    <ul class="daily">
+      <li><b>SQL 编辑器</b>按方言高亮与补全，输入「.」自动列出字段，F5 执行当前语句</li>
+      <li><b>表数据编辑</b>行内修改、事务提交、筛选构建器、表单视图、BLOB 查看</li>
+      <li><b>可视化表设计器</b>栏位、索引、外键、约束，保存前预览 ALTER 语句</li>
+      <li><b>导入导出</b>CSV、Excel、JSON、SQL、Markdown，大表流式写出</li>
+      <li><b>数据传输与同步</b>跨连接、跨数据库类型复制，结构与数据差异比对</li>
+      <li><b>执行计划可视化</b>计划树、代价热度条，全表扫描醒目标出</li>
+      <li><b>进程监控</b>查看并结束会话，支持 MySQL、PostgreSQL、SQL Server、ClickHouse</li>
+      <li><b>备份还原与 SQL 文件</b>整库转储，大文件流式执行，支持 UTF-8 / GBK</li>
+      <li><b>深色模式</b>全界面适配，连接可分组并按环境标色</li>
+    </ul>
+  </div>
+</section>
+
+<!-- ───────── 下载 ───────── -->
+<section class="sec sec-alt" id="download">
+  <div class="wrap">
+    <div class="dl-head">
+      <div>
+        <h2>下载 DBPanda <span class="ver" data-version>v2.8.2</span></h2>
+        <p class="sec-lede">免费，不需要注册。安装后可在应用内检查更新。</p>
+      </div>
+      <fieldset class="route">
+        <legend>下载线路</legend>
+        <label><input type="radio" name="route" value="mirror" checked><span>国内加速</span></label>
+        <label><input type="radio" name="route" value="github"><span>GitHub 直连</span></label>
+      </fieldset>
+    </div>
+
+    <div class="dl-table" role="table" aria-label="安装包列表">
+      <div class="dl-row" role="row" data-os="win">
+        <div class="dl-os" role="cell"><strong>Windows 10 / 11</strong><span>x64</span></div>
+        <div class="dl-links" role="cell">
+          <a class="dl" data-file="DBPanda-Setup.exe" href="#">安装程序 .exe<small>110 MB</small></a>
+          <a class="dl dl-2" data-file="DBPanda-Setup.zip" href="#">便携版 .zip<small>151 MB</small></a>
+        </div>
+      </div>
+      <div class="dl-row" role="row" data-os="mac">
+        <div class="dl-os" role="cell"><strong>macOS</strong><span>Apple 芯片（M 系列）</span></div>
+        <div class="dl-links" role="cell">
+          <a class="dl" data-file="DBPanda-Mac-arm64.dmg" href="#">磁盘映像 .dmg<small>134 MB</small></a>
+          <a class="dl dl-2" data-file="DBPanda-Mac-arm64.zip" href="#">压缩包 .zip<small>128 MB</small></a>
+        </div>
+      </div>
+      <div class="dl-row" role="row" data-os="mac">
+        <div class="dl-os" role="cell"><strong>macOS</strong><span>Intel 芯片</span></div>
+        <div class="dl-links" role="cell">
+          <a class="dl" data-file="DBPanda-Mac-x64.dmg" href="#">磁盘映像 .dmg<small>140 MB</small></a>
+          <a class="dl dl-2" data-file="DBPanda-Mac-x64.zip" href="#">压缩包 .zip<small>134 MB</small></a>
+        </div>
+      </div>
+      <div class="dl-row" role="row" data-os="linux">
+        <div class="dl-os" role="cell"><strong>Linux</strong><span>x64，含部分 UOS / 麒麟</span></div>
+        <div class="dl-links" role="cell">
+          <a class="dl" data-file="DBPanda-Linux-amd64.deb" href="#">Debian 包 .deb<small>90 MB</small></a>
+          <a class="dl dl-2" data-file="DBPanda-Linux-x86_64.AppImage" href="#">AppImage<small>140 MB</small></a>
+        </div>
+      </div>
+      <div class="dl-row" role="row" data-os="linux">
+        <div class="dl-os" role="cell"><strong>Linux</strong><span>ARM64，含部分 UOS / 麒麟</span></div>
+        <div class="dl-links" role="cell">
+          <a class="dl" data-file="DBPanda-Linux-arm64.deb" href="#">Debian 包 .deb<small>89 MB</small></a>
+          <a class="dl dl-2" data-file="DBPanda-Linux-arm64.AppImage" href="#">AppImage<small>140 MB</small></a>
+        </div>
+      </div>
+      <div class="dl-row" role="row" data-os="win7">
+        <div class="dl-os" role="cell"><strong>Windows 7 / 8.1</strong><span>x64 遗留兼容版</span></div>
+        <div class="dl-links" role="cell">
+          <a class="dl" data-file="DBPanda-Win7-x64-Setup.exe" href="#">安装程序 .exe<small>90 MB</small></a>
+          <a class="dl dl-2" data-file="DBPanda-Win7-x64-Setup.zip" href="#">便携版 .zip<small>120 MB</small></a>
+        </div>
+      </div>
+    </div>
+
+    <ul class="dl-notes">
+      <li>下载不动时，切换上方的下载线路，或前往 <a href="https://github.com/hufafu1-cloud/dbconnect/releases/latest" rel="noopener">GitHub Releases</a>。校验文件：<a class="dl-plain" data-file="SHA256SUMS.txt" href="#">SHA256SUMS.txt</a></li>
+      <li>macOS 安装包未经 Apple 公证，首次打开需在「系统设置 → 隐私与安全性」中手动允许。</li>
+      <li>Windows 7 兼容版基于已停止安全维护的 Electron 22，不建议用于联网的敏感环境。</li>
+      <li>Linux 包按 CPU 架构区分，不代表通过信创认证，暂不支持龙芯 LoongArch。非 Debian 系统请优先试 AppImage。</li>
+    </ul>
+  </div>
+</section>
+
+</main>
+
+<footer class="foot">
+  <div class="wrap foot-in">
+    <div class="foot-brand">
+      <img src="assets/logo.png" alt="" width="28" height="28">
+      <span>DBPanda</span>
+      <small>以 MIT 协议开源</small>
+    </div>
+    <nav aria-label="页脚">
+      <a href="https://github.com/hufafu1-cloud/dbconnect" rel="noopener">源码</a>
+      <a href="https://github.com/hufafu1-cloud/dbconnect/releases" rel="noopener">更新日志</a>
+      <a href="https://github.com/hufafu1-cloud/dbconnect/issues" rel="noopener">问题反馈</a>
+      <a href="https://github.com/hufafu1-cloud/dbconnect#readme" rel="noopener">使用文档</a>
+    </nav>
+    <p class="foot-legal">
+      <span>© <span id="year">2026</span> DBPanda</span>
+      <a id="icp" href="https://beian.miit.gov.cn/" rel="noopener" hidden></a>
+      <a id="gongan" href="#" rel="noopener" hidden></a>
+    </p>
+  </div>
+</footer>
+
+<script src="site.config.js"></script>
+<script src="main.js"></script>
+</body>
+</html>
