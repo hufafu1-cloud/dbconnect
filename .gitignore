@@ -5,3 +5,4 @@ shots/
 .DS_Store
 .superpowers/
 .tmp-mysql5022/
+!website/assets/shots/
