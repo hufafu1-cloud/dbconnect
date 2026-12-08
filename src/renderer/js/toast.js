@@ -26,13 +26,20 @@ export const toast = {
 };
 
 /** 通用模态框。返回 {close, body, overlay} */
-export function openModal({ title, body, buttons = [], width, onClose }) {
-  const closeAll = () => { overlay.remove(); document.removeEventListener('keydown', escHandler); if (onClose) onClose(); };
+export function openModal({ title, body, buttons = [], footer, width, beforeClose, onClose }) {
+  let closed = false;
+  const closeAll = () => {
+    if (closed || beforeClose?.() === false) return;
+    closed = true;
+    overlay.remove();
+    document.removeEventListener('keydown', escHandler);
+    if (onClose) onClose();
+  };
   const head = el('div', { class: 'modal-head' },
     el('span', {}, title),
     el('button', { class: 'modal-close', title: '关闭', onClick: closeAll }, '✕'));
   const bodyEl = el('div', { class: 'modal-body' }, body);
-  const foot = buttons.length
+  const foot = footer || (buttons.length
     ? el('div', { class: 'modal-foot' },
         el('span', { class: 'spring' }),
         ...buttons.map((b) =>
@@ -40,10 +47,12 @@ export function openModal({ title, body, buttons = [], width, onClose }) {
             class: 'btn' + (b.primary ? ' primary' : '') + (b.danger ? ' danger' : ''),
             onClick: () => { const r = b.onClick ? b.onClick() : undefined; if (r !== false) closeAll(); },
           }, b.label)))
-    : null;
+    : null);
   const modal = el('div', { class: 'modal', style: width ? { width: width + 'px' } : {} }, head, bodyEl, foot);
   const overlay = el('div', { class: 'modal-overlay', onMousedown: (e) => { if (e.target === overlay) closeAll(); } }, modal);
-  const escHandler = (e) => { if (e.key === 'Escape') closeAll(); };
+  const escHandler = (e) => {
+    if (e.key === 'Escape' && overlay === [...document.querySelectorAll('.modal-overlay')].at(-1)) closeAll();
+  };
   document.addEventListener('keydown', escHandler);
   document.body.append(overlay);
   return { close: closeAll, body: bodyEl, overlay };

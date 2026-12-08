@@ -1,6 +1,6 @@
 // 表数据标签页：分页浏览 + 筛选 + 排序 + 行内编辑
 import { el, iconEl, fmtCount } from './util.js';
-import { connLabel, connColor, state, setActiveTarget } from './state.js';
+import { connById, connLabel, connColor, state, setActiveTarget } from './state.js';
 import { addTab } from './tabs.js';
 import { DataGrid } from './grid.js';
 import { quoteIdentOf, quoteLiteralOf, whereLiteralOf } from './dbTypes.js';
@@ -9,6 +9,7 @@ import { statusbar } from './statusbar.js';
 import { authorizeOperation } from './danger.js';
 import { getSetting, updateSettings } from './settings.js';
 import { noteOpened } from './recentStore.js';
+import { t } from './i18n.js';
 
 const PAGE_SIZES = [100, 500, 1000];
 
@@ -47,6 +48,8 @@ export function openTableTab(target, openOpts) {
     ? { ...restored.colFilters } : {};
   let readonly = true;
   let loading = false;
+  let applying = false;
+  let confirmingReload = false;
   let viewMode = restored && restored.viewMode === 'form' ? 'form' : 'grid'; // grid | form
 
   const pageInput = el('input', { type: 'text', value: String(page), style: { width: '44px', textAlign: 'center' } });
@@ -82,11 +85,21 @@ export function openTableTab(target, openOpts) {
   };
 
   const grid = new DataGrid(el('div'), {
+    paged: true,
+    isSaving: () => loading || applying || confirmingReload,
     editable: true,
     cellPreview: true,
-    onSort: (list) => { sortList = list; page = 1; load(); },
+    onSort: (list) => reloadPage(() => { sortList = list; page = 1; }, () => {
+      grid.setSortList(sortList);
+      grid.render();
+    }),
     onLayoutChange: (layout) => { colLayout = layout; tab.touchRecovery(); },
-    onFilter: (filters) => { colFilters = filters; page = 1; load(); },
+    onFilter: (filters) => reloadPage(() => { colFilters = filters; page = 1; }, () => {
+      grid.filters = { ...colFilters };
+      if (Object.keys(colFilters).length) grid.showFilterRow = true;
+      btnFilterRow.classList.toggle('active', grid.showFilterRow);
+      grid.render();
+    }),
     onSelectionStats: (stats) => renderStats(statsEl, stats),
     onChange: () => { updateDirty(); if (viewMode === 'form') { /* 网格已更新模型，表单下次渲染读取最新值 */ } },
     copyContext: {
@@ -133,7 +146,7 @@ export function openTableTab(target, openOpts) {
     mkBtn('filter', '条件', () => toggleBuilder()),
     btnFilterRow,
     whereInput,
-    mkBtn('run', '应用筛选', () => { where = whereInput.value.trim(); page = 1; load(); }),
+    mkBtn('run', '应用筛选', () => applyWhere(whereInput.value.trim())),
     el('span', { class: 'sep' }),
     btnAdd, btnDel, btnApply, btnDiscard,
     el('span', { class: 'sep' }),
@@ -144,10 +157,10 @@ export function openTableTab(target, openOpts) {
       const { openImportWizard } = await import('./importWizard.js');
       openImportWizard(target);
     }),
-    mkBtn('exportIcon', '导出', async (e) => {
-      const { showTableExportMenu } = await import('./exportMenu.js');
+    mkBtn('exportIcon', '导出', async () => {
+      const { openTableExportDialog } = await import('./exportMenu.js');
       // 导出要带上列头筛选，否则导出的内容和屏幕上看到的不一致
-      showTableExportMenu(e.clientX, e.clientY, target, effectiveWhere());
+      openTableExportDialog(target, effectiveWhere());
     }),
     el('span', { class: 'spring' }),
     roBadge,
@@ -216,7 +229,12 @@ export function openTableTab(target, openOpts) {
     el('div', { style: { display: 'flex', gap: '6px', marginTop: '6px' } },
       el('button', { class: 'pbtn', onClick: () => { addBuilderRow(); } }, iconEl('plus'), '添加条件'),
       el('button', { class: 'pbtn success', onClick: applyBuilder }, iconEl('check'), '应用'),
-      el('button', { class: 'pbtn', onClick: () => { builderRows.length = 0; renderBuilder(); whereInput.value = ''; where = ''; page = 1; load(); } }, iconEl('cross'), '清除')));
+      el('button', { class: 'pbtn', onClick: () => reloadPage(() => {
+        builderRows.length = 0;
+        renderBuilder();
+        whereInput.value = where = '';
+        page = 1;
+      }) }, iconEl('cross'), '清除')));
 
   function toggleBuilder() {
     const show = builderPanel.style.display === 'none';
@@ -283,10 +301,7 @@ export function openTableTab(target, openOpts) {
       if (!cond) return;
       parts.push(parts.length ? `${r.conn} ${cond}` : cond);
     });
-    whereInput.value = parts.join(' ');
-    where = whereInput.value.trim();
-    page = 1;
-    load();
+    applyWhere(parts.join(' ').trim());
   }
 
   const gridHost = grid.host;
@@ -344,11 +359,8 @@ export function openTableTab(target, openOpts) {
     } catch (e) { grid.opts.fkMap = null; }
   }
   tab._applyWhere = (cond) => {
-    whereInput.value = cond;
-    where = cond;
-    page = 1;
     tab.activate();
-    load();
+    applyWhere(cond);
   };
 
   // Navicat 式底部记录操作区：添加 / 删除 / 应用 / 放弃 + 当前记录位置
@@ -373,7 +385,7 @@ export function openTableTab(target, openOpts) {
     el('span', { style: { display: 'inline-flex', gap: '2px', alignItems: 'center' } },
       navAdd, navDel, navApply, navDiscard),
     el('span', { class: 'sep' }),
-    el('button', { class: 'pbtn table-refresh-bottom', title: '刷新当前表数据', onClick: () => load() }, iconEl('refresh'), '刷新'),
+    el('button', { class: 'pbtn table-refresh-bottom', title: '刷新当前表数据', onClick: () => reloadPage() }, iconEl('refresh'), '刷新'),
     el('span', { class: 'sep' }),
     el('span', { style: { display: 'inline-flex', gap: '2px', alignItems: 'center' } },
       el('button', { class: 'pbtn', title: '第一页', onClick: () => goPage(1) }, '⏮'),
@@ -386,13 +398,12 @@ export function openTableTab(target, openOpts) {
       (() => {
         const sel = el('select', {}, ...PAGE_SIZES.map((n) => el('option', { value: n, selected: n === pageSize ? 'selected' : null }, n)));
         sel.value = String(pageSize);
-        sel.addEventListener('change', () => {
+        sel.addEventListener('change', () => reloadPage(() => {
           pageSize = Number(sel.value);
           page = 1;
           // 同时记成新的默认值：用户改一次，以后新打开的表和下次启动都沿用
           updateSettings({ tablePageSize: pageSize }).catch(() => { /* 保存失败不影响本次翻页 */ });
-          load();
-        });
+        }, () => { sel.value = String(pageSize); }));
         return sel;
       })(), '行'),
     recEl,
@@ -407,7 +418,7 @@ export function openTableTab(target, openOpts) {
     }
   });
   whereInput.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') { where = whereInput.value.trim(); page = 1; load(); }
+    if (e.key === 'Enter') applyWhere(whereInput.value.trim());
   });
 
   const workArea = el('div', { class: 'table-work' }, gridHost, formHost, profileHost);
@@ -439,19 +450,39 @@ export function openTableTab(target, openOpts) {
     return total === null ? null : Math.max(1, Math.ceil(total / pageSize));
   }
 
-  async function goPage(n) {
+  function applyWhere(condition) {
+    return reloadPage(() => {
+      whereInput.value = where = condition;
+      page = 1;
+    });
+  }
+
+  function goPage(n) {
+    return reloadPage(() => {
+      const pc = pageCount() || 1;
+      page = Math.min(Math.max(1, n === Infinity ? pc : n), pc);
+    }, () => { pageInput.value = String(page); });
+  }
+
+  async function reloadPage(change = () => {}, restore = () => {}) {
+    if (loading || applying || confirmingReload) { restore(); return; }
+    grid.commitEditor();
     if (grid.isDirty()) {
-      const ok = await confirmDialog('未应用的更改', '当前页有未应用的更改，翻页将丢失。继续吗？', { danger: true, okLabel: '继续' });
-      if (!ok) return;
+      confirmingReload = true;
+      const ok = await confirmDialog(t('未应用的更改'), t('重新加载将丢弃当前页未应用的更改。继续吗？'), {
+        danger: true, okLabel: t('继续'),
+      });
+      confirmingReload = false;
+      if (!ok) { restore(); return; }
     }
-    const pc = pageCount() || 1;
-    page = Math.min(Math.max(1, n === Infinity ? pc : n), pc);
-    load();
+    change();
+    await load();
   }
 
   async function load() {
     if (loading) return;
     loading = true;
+    grid.clearRange();
     infoEl.textContent = '加载中…';
     try {
       const r = await window.api.db.tableData(target.connId, {
@@ -459,8 +490,9 @@ export function openTableTab(target, openOpts) {
         page, pageSize, where: effectiveWhere(), orderBy: sortList,
       });
       total = r.total;
-      readonly = !r.pk || !r.pk.length;
-      roBadge.textContent = r.readonlyReason || '只读（无主键）';
+      const connectionReadOnly = connById(target.connId)?.readOnly === true;
+      readonly = connectionReadOnly || !!r.readonlyReason || !r.pk || !r.pk.length;
+      roBadge.textContent = connectionReadOnly ? t('只读连接') : r.readonlyReason || '只读（无主键）';
       roBadge.title = roBadge.textContent;
       roBadge.style.display = readonly ? '' : 'none';
       grid.opts.editable = !readonly;
@@ -502,7 +534,8 @@ export function openTableTab(target, openOpts) {
 
   async function applyChanges() {
     const edits = grid.getPendingEdits();
-    if (!edits.length) return;
+    if (!edits.length || applying) return;
+    applying = true;
     try {
       const approved = await authorizeOperation('db.applyEdits', {
         connId: target.connId,
@@ -514,6 +547,8 @@ export function openTableTab(target, openOpts) {
       await load();
     } catch (e) {
       toast.error('应用失败（已回滚）:\n' + e.message, 12000);
+    } finally {
+      applying = false;
     }
   }
 

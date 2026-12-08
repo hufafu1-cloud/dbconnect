@@ -442,6 +442,12 @@ function describe(operation, payload) {
       break;
     case 'dba.dump':
       target = connection(p.connId);
+      if (Array.isArray(p.views)) {
+        title = `即将从生产连接「${target.name}」导出视图定义`;
+        items = genericItem(`导出 ${p.views.length} 个视图的定义`,
+          `${p.db || ''}${p.schema ? ' / ' + p.schema : ''}\n${p.file || ''}`);
+        break;
+      }
       {
         const tables = Array.isArray(p.tables) ? p.tables : [];
         const singleTable = tables.length === 1 && tables[0] && tables[0].name;
@@ -453,8 +459,9 @@ function describe(operation, payload) {
           : `即将从生产连接「${target.name}」导出数据库转储`;
         const label = singleTable
           ? (p.includeData === false ? '导出生产表结构' : '导出生产表结构和数据')
-          : '导出生产数据库完整 SQL 转储';
-        items = genericItem(label, `${tableName}${tableName ? '\n' : ''}${p.file || ''}`);
+          : `导出 ${tables.length} 个表的${p.includeData === false ? '结构' : '结构和数据'}`;
+        const scope = tableName || `${p.db || ''}${p.schema ? ' / ' + p.schema : ''}`;
+        items = genericItem(label, `${scope}${scope ? '\n' : ''}${p.file || ''}`);
       }
       break;
     case 'db.exportTable':

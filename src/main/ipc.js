@@ -982,7 +982,10 @@ function register(getWin) {
     transfer.runTransfer(dbm.get(a.srcConnId), dbm.get(a.dstConnId), a, prog), 'dba.transfer', 'dba:transfer'));
   ipcMain.handle('dba:dump', dbaHandler((a, prog) => {
     fileAccess.assertAllowed(a.file, 'write');
-    return transfer.dumpSql(dbm.get(a.connId), a, prog);
+    const adapter = dbm.get(a.connId);
+    return Array.isArray(a.views)
+      ? transfer.dumpViewDefinitions(adapter, a, prog)
+      : transfer.dumpSql(adapter, a, prog);
   }, 'dba.dump', 'dba:dump'));
   ipcMain.handle('dba:runSqlFile', dbaHandler(async (a, prog, approval, event) => {
     const snapshot = await fileAccess.snapshot(a.file, approval && approval.file && approval.file.sha256);

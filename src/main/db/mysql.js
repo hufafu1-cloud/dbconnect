@@ -2,6 +2,7 @@
 const mysql = require('mysql2/promise');
 const { BaseAdapter } = require('./base');
 const invalidSessions = new WeakSet();
+const resultColumn = (field) => ({ name: field.name, type: field.columnType === mysql.Types.JSON ? 'json' : '' });
 
 class MySQLAdapter extends BaseAdapter {
   get dialect() { return 'mysql'; }
@@ -373,7 +374,7 @@ class MySQLAdapter extends BaseAdapter {
       for (let i = 0; i < rows.length; i++) {
         const f = fields[i];
         if (f) {
-          multi.push({ columns: f.map((x) => ({ name: x.name, type: '' })), rows: rows[i], rowLimitApplied: limited.applied });
+          multi.push({ columns: f.map(resultColumn), rows: rows[i], rowLimitApplied: limited.applied });
         } else if (rows[i] && typeof rows[i] === 'object' && 'affectedRows' in rows[i]) {
           multi.push({ affected: rows[i].affectedRows || 0 });
         }
@@ -381,7 +382,7 @@ class MySQLAdapter extends BaseAdapter {
       return { multi };
     }
     if (fields) {
-      return { columns: fields.map((f) => ({ name: f.name, type: '' })), rows, rowLimitApplied: limited.applied };
+      return { columns: fields.map(resultColumn), rows, rowLimitApplied: limited.applied };
     }
     return {
       affected: (rows && rows.affectedRows) || 0,

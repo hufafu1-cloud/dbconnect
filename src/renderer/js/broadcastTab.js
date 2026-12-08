@@ -394,9 +394,9 @@ export function openBroadcastTab(opts = {}) {
           }, t('各库列不一致，已按列名合并'))
           : null,
         el('span', { class: 'spring' }),
-        el('button', { class: 'pbtn', onClick: async (ev) => {
-          const { showRowsExportMenu } = await import('./exportMenu.js');
-          showRowsExportMenu(ev.clientX, ev.clientY, {
+        el('button', { class: 'pbtn', onClick: async () => {
+          const { openRowsExportDialog } = await import('./exportMenu.js');
+          openRowsExportDialog({
             connId: null, columns: result.columns, rows: result.rows, defaultName: 'broadcast',
           });
         } }, iconEl('exportIcon'), t('导出…')));

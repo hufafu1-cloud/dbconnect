@@ -7,6 +7,7 @@ import * as actions from './actions.js';
 import { openConnDialog } from './connDialog.js';
 import { statusbar } from './statusbar.js';
 import { authorizeOperation } from './danger.js';
+import { t } from './i18n.js';
 import { typeIcon, typeShortLabel, hasCap, fixedDatabaseOf } from './dbTypes.js';
 import {
   favoriteItems, recentItems, isFavorite, toggleFavorite, clearRecent, onRecentChange,
@@ -890,6 +891,14 @@ function renderFolder(conn, db, schema, title, icon, items, depth, isView) {
       showMenu(e.clientX, e.clientY, [
         !isView && { label: '新建表…', icon: 'plus', onClick: () => actions.newTable({ connId: conn.id, db, schema }) },
         !isView && { label: '导入数据…', icon: 'importIcon', onClick: () => actions.importTable({ connId: conn.id, db, schema }) },
+        {
+          label: t(isView ? '导出所有视图定义…' : '导出所有表…'),
+          icon: 'exportIcon', disabled: !items.length,
+          onClick: async () => {
+            const { openDumpDialog } = await import('./dbaTools.js');
+            return openDumpDialog({ connId: conn.id, db, schema }, { allObjects: isView ? 'views' : 'tables' });
+          },
+        },
         { label: '刷新', icon: 'refresh', onClick: () => emit('objects-changed', { connId: conn.id, db, schema }) },
       ].filter(Boolean));
     },
@@ -948,13 +957,14 @@ function leafMenu(e, target, isView) {
     { label: '生成 SQL', icon: 'query', submenu: actions.generatedSqlSubmenu(target, isView) },
     { sep: true },
     !isView && { label: '导入数据…', icon: 'importIcon', onClick: () => actions.importTable(target) },
-    !isView && { label: '转储 SQL 文件', icon: 'exportIcon', submenu: [
-      { label: '结构和数据…', onClick: () => actions.dumpTable(target, true) },
-      { label: '仅结构…', onClick: () => actions.dumpTable(target, false) },
-    ] },
+    !isView && { label: t('转储 SQL 文件…'), icon: 'exportIcon', onClick: () => actions.dumpTable(target) },
+    isView && { label: t('导出视图定义…'), icon: 'exportIcon', onClick: async () => {
+      const { openDumpDialog } = await import('./dbaTools.js');
+      return openDumpDialog(target, { views: [{ name: target.table, schema: target.schema }] });
+    } },
     { label: '导出…', icon: 'exportIcon', onClick: async () => {
-      const { showTableExportMenu } = await import('./exportMenu.js');
-      showTableExportMenu(x, y, target);
+      const { openTableExportDialog } = await import('./exportMenu.js');
+      openTableExportDialog(target);
     } },
     { label: '复制名称', icon: 'copy', onClick: () => navigator.clipboard.writeText(target.table) },
     { sep: true },

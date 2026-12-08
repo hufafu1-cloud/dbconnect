@@ -70,7 +70,7 @@ export function openFederatedTab(opts = {}) {
   const btnSaveResult = mkBtn('save', t('结果存为本地表…'), () => saveResult());
   btnSaveResult.title = t('把当前结果固化成本地表，后续查询可直接按表名引用');
   btnSaveResult.disabled = true;
-  const btnExport = mkBtn('exportIcon', t('导出…'), (e) => exportResult(e));
+  const btnExport = mkBtn('exportIcon', t('导出…'), exportResult);
   btnExport.disabled = true;
 
   const toolbar = el('div', { class: 'pane-toolbar query-toolbar' },
@@ -362,11 +362,11 @@ export function openFederatedTab(opts = {}) {
     }
   }
 
-  async function exportResult(e) {
+  async function exportResult() {
     if (!lastResult) return;
-    const { showRowsExportMenu } = await import('./exportMenu.js');
+    const { openRowsExportDialog } = await import('./exportMenu.js');
     // connId 传 null：结果不属于任何一个源库，用通用 SQL 方言导出
-    showRowsExportMenu(e.clientX, e.clientY, {
+    openRowsExportDialog({
       connId: null, columns: lastResult.columns, rows: lastResult.rows, defaultName: 'federated',
     });
   }

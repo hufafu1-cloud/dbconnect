@@ -9,7 +9,8 @@ for (const oid of [1082 /*date*/, 1083 /*time*/, 1114 /*timestamp*/, 1184 /*time
 // JSON.parse and the default numeric/date array parsers can turn exact database
 // text into lossy JavaScript Numbers/Dates. Keep scalar JSON raw and parse arrays
 // with the text[] parser so every element remains an exact string.
-for (const oid of [114 /*json*/, 3802 /*jsonb*/]) types.setTypeParser(oid, (v) => v);
+const jsonTypes = new Map([[114, 'json'], [3802, 'jsonb']]);
+for (const oid of jsonTypes.keys()) types.setTypeParser(oid, (v) => v);
 const parseTextArray = types.getTypeParser(1009 /*text[]*/, 'text');
 for (const oid of [
   1231, // numeric[]
@@ -502,7 +503,7 @@ class PostgresAdapter extends BaseAdapter {
     const norm = list.map((r) => {
       if (r.fields && r.fields.length) {
         return {
-          columns: r.fields.map((f) => ({ name: f.name, type: '' })),
+          columns: r.fields.map((f) => ({ name: f.name, type: jsonTypes.get(f.dataTypeID) || '' })),
           rows: r.rows,
           rowLimitApplied: limited.applied,
         };

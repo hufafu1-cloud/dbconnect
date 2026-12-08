@@ -619,4 +619,4 @@ async function exportRows(adapter, a) {
   }
 }
 
-module.exports = { exportTable, exportRows, readTablePages, tableProjection, FORMATS };
+module.exports = { exportTable, exportRows, readTablePages, tableProjection, tempPath, promoteTemp, FORMATS };

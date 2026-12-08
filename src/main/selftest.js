@@ -3653,6 +3653,48 @@ async function runSelfTest() {
   check('SQL 文件执行', runRes.failed === 0 && runRes.executed >= 4, runRes);
   check('SQL 文件执行继承当前模式',
     runFileSessionOptions && runFileSessionOptions.schema === 'selected_schema', runFileSessionOptions);
+
+  // 导出定义后在同方言的另一连接重新创建，目标文件只包含指定视图。
+  await adSrc.runScript('main', `
+    CREATE VIEW v_goods AS SELECT id, name FROM goods;
+    CREATE VIEW v_count AS SELECT count(*) AS total FROM v_goods;
+    CREATE VIEW v_unselected AS SELECT 999 AS id;
+  `);
+  const viewsFile = path.join(os.tmpdir(), `dbc-views-${Date.now()}.sql`);
+  const viewArgs = { db: 'main', views: [{ name: 'v_goods' }, { name: 'v_count' }], file: viewsFile };
+  try {
+    const exported = await transfer.dumpViewDefinitions(adSrc, viewArgs, () => {});
+    const viewSql = fs.readFileSync(viewsFile, 'utf8');
+    const restoredViews = await transfer.runSqlFile(adRt, { db: 'main', file: viewsFile }, () => {});
+    const countView = await adRt.exec('main', 'SELECT total FROM v_count');
+    check('视图定义批量导出可还原，范围只包含选定视图', exported.views === 2 && restoredViews.failed === 0
+      && Number(countView.rows[0][0]) === 2 && !/CREATE TABLE|INSERT INTO|v_unselected/i.test(viewSql));
+
+    let failure;
+    try {
+      await transfer.dumpViewDefinitions(adSrc, {
+        ...viewArgs, views: [{ name: 'v_goods' }, { name: 'v_missing' }, { name: 'goods' }],
+      }, () => {});
+    } catch (error) { failure = error.message; }
+    check('视图定义读取失败列出对象，保留原输出文件', failure?.includes('v_missing')
+      && failure.includes('goods：对象已不是视图') && fs.readFileSync(viewsFile, 'utf8') === viewSql, failure);
+
+    const { OracleBaseAdapter } = require('./db/oracleBase');
+    const oracleViews = new OracleBaseAdapter({});
+    oracleViews._q = async (sql) => {
+      if (sql.includes('all_dependencies')) return [{ NAME: 'A_CHILD', REFERENCED_NAME: 'Z_PARENT' }];
+      if (sql.includes("'A_CHILD'")) return [{ DDL: 'CREATE VIEW OWNER.A_CHILD AS SELECT * FROM OWNER.Z_PARENT' }];
+      return [{ DDL: 'CREATE VIEW OWNER.Z_PARENT AS SELECT 1 AS ID FROM dual' }];
+    };
+    const ordered = await transfer.dumpViewDefinitions(oracleViews, {
+      db: 'OWNER', views: [{ name: 'A_CHILD' }, { name: 'Z_PARENT' }], file: viewsFile,
+    }, () => {});
+    const oracleViewSql = fs.readFileSync(viewsFile, 'utf8');
+    check('Oracle 模式按依赖顺序导出视图', !ordered.warnings.length
+      && oracleViewSql.indexOf('CREATE VIEW OWNER.Z_PARENT') < oracleViewSql.indexOf('CREATE VIEW OWNER.A_CHILD'));
+  } finally {
+    fs.rmSync(viewsFile, { force: true });
+  }
   const mssqlFileTransaction = new (require('./db/mssql').MSSQLAdapter)({}).sqlFileTransactionPlan();
   check('SQL Server 文件事务使用 BEGIN TRANSACTION',
     mssqlFileTransaction.begin.length === 1 && mssqlFileTransaction.begin[0] === 'BEGIN TRANSACTION',

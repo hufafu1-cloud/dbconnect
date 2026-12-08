@@ -1,7 +1,7 @@
 // DBPanda 官网配置 —— 发版或换下载源时只需要改这个文件。
 window.DBPANDA_SITE = {
   // 页面上显示的版本号
-  version: 'v2.8.2',
+  version: 'v2.8.3',
 
   // 下载线路。最终地址 = 线路前缀 + 文件名（如 DBPanda-Setup.exe）。
   // 如果把安装包传到了自己的阿里云 OSS / CDN，把 mirror 改成那个目录即可，例如：

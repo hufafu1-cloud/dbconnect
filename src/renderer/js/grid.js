@@ -2,7 +2,9 @@
 import { el, renderCellValue, cellText } from './util.js';
 import { showMenu } from './contextmenu.js';
 import { cellViewer, toast } from './toast.js';
+import { openCellValueDialog } from './cellValueDialog.js';
 import { quoteIdentOf, quoteLiteralOf } from './dbTypes.js';
+import { t } from './i18n.js';
 
 const NUM_RE = /int|decimal|numeric|float|double|real|money|number/i;
 
@@ -15,6 +17,14 @@ const VIRTUAL_MIN_ROWS = 150;     // 行数不到这个值就整表渲染，小�
 const FALLBACK_ROW_HEIGHT = 27;   // 首次实测前的估算值（26px 内容 + 1px 下边框）
 const ROWNUM_WIDTH = 46;          // 行号列宽，冻结列的 left 偏移从它算起
 const MAX_SORT_COLS = 8;          // 多列排序的列数上限
+const RANGE_DRAG_THRESHOLD = 4;
+const RANGE_SCROLL_EDGE = 24;
+
+function isTruncatedCellText(value) {
+  // sanitizeValue 会给超长字符串附上截断标记，预览片段不能作为编辑原文。
+  const marker = ' …(已截断)';
+  return typeof value === 'string' && value.length === 200_000 + marker.length && value.endsWith(marker);
+}
 
 // 行高档位（选项 → 数据网格）改变后，已打开的网格必须重排一次才能量到新行高。
 // 用 WeakRef 持有，标签页关掉的网格会自然被回收，不会因为这张表而泄漏。
@@ -123,6 +133,7 @@ export class DataGrid {
       this._renderWindow();
     });
     this.wrap.addEventListener('keydown', (e) => this._onKeyDown(e));
+    this.wrap.addEventListener('pointerdown', (e) => this._startRangeDrag(e));
     // 视口尺寸变化要重算窗口：窗口缩放会改变可见行数；更重要的是标签页从隐藏
     // 变为可见时 clientHeight 才有值，否则整张表会一直只渲染出最初的十几行。
     if (typeof ResizeObserver === 'function') {
@@ -135,6 +146,7 @@ export class DataGrid {
   get editable() { return !!this.opts.editable && this.pk.length > 0; }
 
   clearPending() {
+    this.clearRange();
     this.cellEdits = new Map();   // rowIdx -> Map(colIdx -> newVal)
     this.newRows = [];            // [{values: []}]
     this.deletedRows = new Set(); // rowIdx
@@ -164,6 +176,7 @@ export class DataGrid {
     this.rowIdColumn = rowIdColumn || null;
     this.clearPending();
     this.selection.clear();
+    this.lastSel = null;
     this.focus = null;
     this._refreshCellPreview();
     this.render();
@@ -256,6 +269,7 @@ export class DataGrid {
   /** 恢复列布局。列数对不上时整体忽略，避免把布局套到另一张表上。 */
   setLayout(layout) {
     if (!layout || typeof layout !== 'object') return;
+    this.clearRange();
     const count = this.columns.length;
     if (Array.isArray(layout.order) && layout.order.length === count
         && layout.order.every((ci) => Number.isInteger(ci) && ci >= 0 && ci < count)
@@ -290,12 +304,14 @@ export class DataGrid {
       toast.info('至少要保留一列');
       return;
     }
+    this.clearRange();
     if (hidden) this.hiddenCols.add(ci); else this.hiddenCols.delete(ci);
     this.frozenCount = Math.min(this.frozenCount, this._visibleCols().length);
     this._layoutChanged();
   }
 
   showAllColumns() {
+    this.clearRange();
     this.hiddenCols.clear();
     this._layoutChanged();
   }
@@ -316,12 +332,14 @@ export class DataGrid {
     order.splice(from, 1);
     const to = targetCi === null ? order.length : order.indexOf(targetCi);
     order.splice(to < 0 ? order.length : to, 0, sourceCi);
+    this.clearRange();
     this.colOrder = order;
     this._layoutChanged();
   }
 
   // ---------- 渲染 ----------
   render() {
+    this._finishRangeDrag();
     this._removeEditor(false);
     this.wrap.innerHTML = '';
     if (!this.columns.length) {
@@ -341,9 +359,20 @@ export class DataGrid {
     const thr = el('tr', {}, el('th', { class: 'rownum' }, '#'));
     visible.forEach((ci, vi) => {
       const c = this.columns[ci];
-      const inner = el('div', { class: 'th-inner' }, el('span', {}, c.name));
+      const selectColumn = el('button', {
+        class: 'grid-column-name', type: 'button', 'aria-pressed': 'false',
+        'aria-label': t('选择整列 {column}', { column: c.name }),
+      }, el('span', {}, c.name));
+      const inner = el('div', { class: 'th-inner' }, selectColumn);
       const mark = this._sortMark(c.name);
-      if (mark) inner.append(mark);
+      if (this.opts.onSort) {
+        inner.append(el('button', {
+          class: 'grid-column-sort', type: 'button',
+          title: t('排序（按住 Shift 追加排序）'),
+          'aria-label': t('按 {column} 排序', { column: c.name }),
+          onClick: (e) => this._toggleSort(c.name, e.shiftKey),
+        }, mark || el('span', { 'aria-hidden': 'true' }, '↕')));
+      } else if (mark) inner.append(mark);
       // 打开表时后端会附带栏位 COMMENT；有注释时优先按 Navicat 的方式
       // 直接显示注释，没有注释时保留原有的“栏位名 : 类型”提示。
       const headerTip = c.comment
@@ -358,12 +387,11 @@ export class DataGrid {
         th.style.left = `${this._frozenLeft(vi, visible)}px`;
         if (vi === this.frozenCount - 1) th.classList.add('col-frozen-last');
       }
-      if (this.opts.onSort) {
-        th.addEventListener('click', (e) => {
-          if (e.target.classList.contains('col-resizer')) return;
-          this._toggleSort(c.name, e.shiftKey);
-        });
-      }
+      th.addEventListener('click', (e) => {
+        if (e.target.closest('.grid-column-sort, .col-resizer')) return;
+        if (e.shiftKey && this.opts.onSort) this._toggleSort(c.name, true);
+        else this._selectColumn(ci);
+      });
       th.addEventListener('contextmenu', (e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -671,16 +699,13 @@ export class DataGrid {
     const td = this._tdAt(f.dr, f.c);
     if (!td) return;
     if (this.editable || isNew) this._beginEdit(td, r, f.c, isNew);
-    else {
-      const v = this._currentVal(r, f.c, isNew);
-      cellViewer(this.columns[f.c].name, v === undefined ? null : v, null);
-    }
+    else this._openCellValue(r, f.c, isNew);
   }
 
   _onKeyDown(e) {
     // textarea 内的删除、退格、全选等编辑按键必须交给浏览器原生处理，
     // 不能继续冒泡到网格快捷键层。
-    if (this._editor || (e.target && e.target.closest && e.target.closest('.cell-editor'))) return;
+    if (this._editor || e.isComposing || e.target.closest?.('button, input, textarea, [contenteditable="true"]')) return;
     const count = this.rows.length + this.newRows.length;
     if (!count || !this.columns.length) return;
     const f = this.focus;
@@ -693,6 +718,32 @@ export class DataGrid {
       }
       return;
     }
+    const selectedColumn = this._range?.column;
+    if (selectedColumn !== undefined && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (key === 'Escape' || key === 'Delete' || key === 'Backspace') {
+        e.preventDefault();
+        if (key === 'Escape') this.clearRange();
+        return;
+      }
+      if (key === 'Enter' || key === 'F2' || key.length === 1) {
+        e.preventDefault();
+        if (this._canFillColumn(selectedColumn)) {
+          this._openColumnFill(selectedColumn, key.length === 1 ? key : undefined);
+        }
+        return;
+      }
+    }
+    if ((e.ctrlKey || e.metaKey) && key.toLowerCase() === 'c' && !e.shiftKey && !e.altKey) {
+      if (String(window.getSelection() || '') || (!f && !this.selection.size)) return;
+      e.preventDefault();
+      if (this._range) void this._copyRange();
+      else if (this.selection.size > 1 || !f) void this._copyRows('tsv');
+      else {
+        const { r, isNew } = this._fromDisplay(f.dr);
+        void this._copyCell(r, f.c, isNew);
+      }
+      return;
+    }
     if (!f) {
       if (NAV.includes(key)) { e.preventDefault(); this._setFocus(0, this._firstCol()); }
       return;
@@ -701,15 +752,15 @@ export class DataGrid {
       e.preventDefault();
       if (e.shiftKey) {
         // Shift+方向键扩展选区：锚点保持不动，焦点跟着走
-        const vi = this._visibleCols().indexOf(c);
-        if (!this._rangeAnchor) this._rangeAnchor = { dr: f.dr, vi: this._visibleCols().indexOf(f.c) };
+        const visible = this._visibleCols();
+        if (!this._rangeAnchor) this._rangeAnchor = { dr: f.dr, vi: visible.indexOf(f.c) };
         this._setFocus(dr, c, { select: false });
-        this._setRange(this._rangeAnchor, { dr, vi });
+        this._setRange(this._rangeAnchor, { dr: this.focus.dr, vi: visible.indexOf(this.focus.c) });
         return;
       }
-      this._rangeAnchor = { dr, vi: this._visibleCols().indexOf(c) };
       this.clearRange();
       this._setFocus(dr, c);
+      this._rangeAnchor = { dr: this.focus.dr, vi: this._visibleCols().indexOf(this.focus.c) };
     };
     if (key === 'ArrowUp') move(f.dr - 1, f.c);
     else if (key === 'ArrowDown') move(f.dr + 1, f.c);
@@ -725,6 +776,7 @@ export class DataGrid {
       let dr = f.dr;
       if (c < 0) { c = this.columns.length - 1; dr = Math.max(0, dr - 1); }
       else if (c >= this.columns.length) { c = 0; dr = Math.min(count - 1, dr + 1); }
+      this.clearRange();
       this._setFocus(dr, c);
     } else if (key === 'Enter' || key === 'F2') {
       e.preventDefault();
@@ -735,20 +787,6 @@ export class DataGrid {
         e.preventDefault();
         this._setCell(r, f.c, null, isNew, this._tdAt(f.dr, f.c));
       }
-    } else if ((e.ctrlKey || e.metaKey) && key.toLowerCase() === 'c' && !e.shiftKey && !e.altKey) {
-      if (window.getSelection && String(window.getSelection())) return; // 用户手动选择了文本，保留默认复制
-      e.preventDefault();
-      const rangeData = this._rangeRows();
-      if (rangeData && (rangeData.rows.length > 1 || rangeData.names.length > 1)) {
-        navigator.clipboard.writeText(buildCopyText('tsv', rangeData.names, rangeData.rows, this.opts.copyContext || {}));
-        toast.success(`已复制 ${rangeData.rows.length} 行 × ${rangeData.names.length} 列`);
-        return;
-      }
-      if (this.selection.size > 1) { this._copyRows('tsv'); return; }
-      const { r, isNew } = this._fromDisplay(f.dr);
-      const v = this._currentVal(r, f.c, isNew);
-      navigator.clipboard.writeText(cellText(v === undefined ? null : v));
-      toast.success('已复制单元格');
     } else if (!e.ctrlKey && !e.altKey && !e.metaKey && key.length === 1) {
       // 直接输入进入编辑（输入字符作为起始内容），Navicat/Excel 习惯
       const { r, isNew } = this._fromDisplay(f.dr);
@@ -768,7 +806,11 @@ export class DataGrid {
     if (!isNew && this.deletedRows.has(r)) tr.classList.add('row-deleted');
     if (!isNew && this.selection.has(r)) tr.classList.add('selected');
     const rn = el('td', { class: 'rownum' }, String(dr + 1));
-    rn.addEventListener('click', (e) => this._selectRow(r, isNew, e));
+    rn.addEventListener('click', (e) => {
+      this.clearRange();
+      this._selectRow(r, isNew, e);
+      this.wrap.focus({ preventScroll: true });
+    });
     tr.append(rn);
     const visible = this._visibleCols();
     visible.forEach((ci, vi) => {
@@ -784,11 +826,13 @@ export class DataGrid {
       e.preventDefault();
       const td = e.target.closest('td');
       if (!td || td.classList.contains('rownum')) return;
-      // 右键未选中的行时按 Navicat 习惯把它切为当前行；右键已选中的行则
-      // 保留多选结果，让“复制为”作用于整个选区。
-      if (!isNew && !this.selection.has(r)) this._selectRow(r, false, null);
       const ci = Number(td.dataset.c);
-      this._cellMenu(e, r, ci, isNew);
+      const inRange = td.classList.contains('cell-range');
+      if (!inRange) {
+        this.clearRange();
+        if (!isNew && !this.selection.has(r)) this._selectRow(r, false, null);
+      }
+      this._cellMenu(e, r, ci, isNew, inRange);
     });
     return tr;
   }
@@ -803,13 +847,7 @@ export class DataGrid {
     td.innerHTML = isNew && v === undefined ? '<span class="v-null"></span>' : renderCellValue(v === undefined ? null : v);
     td.addEventListener('dblclick', () => {
       if (this.editable || isNew) this._beginEdit(td, r, i, isNew);
-      else {
-        const pk = this._pkOf(r, isNew);
-        const blobCtx = (v && typeof v === 'object' && v.__blob && pk && this.opts.copyContext)
-          ? { connId: this.opts.copyContext.connId, db: this.opts.copyContext.db, schema: this.opts.copyContext.schema, table: this.opts.copyContext.table, column: this.columns[i].name, pk }
-          : null;
-        cellViewer(this.columns[i].name, v === undefined ? null : v, blobCtx);
-      }
+      else this._openCellValue(r, i, isNew);
     });
     td.addEventListener('click', (e) => {
       const dr = isNew ? this.rows.length + r : r;
@@ -822,8 +860,8 @@ export class DataGrid {
         this.wrap.focus();
         return;
       }
-      this._rangeAnchor = { dr, vi };
       this.clearRange();
+      this._rangeAnchor = { dr, vi };
       this._selectRow(r, isNew, e);
       // Navicat 式操作：普通单击只选中并预览；双击、F2 或直接输入才编辑。
       this._setFocus(isNew ? this.rows.length + r : r, i, { scroll: false, select: false });
@@ -946,7 +984,7 @@ export class DataGrid {
     if (this.opts.onChange) this.opts.onChange();
   }
 
-  _setCell(r, i, val, isNew, td) {
+  _setCell(r, i, val, isNew, td, { notify = true } = {}) {
     if (isNew) {
       this.newRows[r].values[i] = val;
     } else {
@@ -966,8 +1004,10 @@ export class DataGrid {
       const edited = isNew ? cur !== undefined : (this.cellEdits.get(r) && this.cellEdits.get(r).has(i));
       td.classList.toggle('cell-modified', !!edited);
     }
-    this._refreshCellPreview();
-    if (this.opts.onChange) this.opts.onChange();
+    if (notify) {
+      this._refreshCellPreview();
+      this.opts.onChange?.();
+    }
   }
 
   /** 当前显示行的主键对象（无主键返回 null） */
@@ -986,37 +1026,76 @@ export class DataGrid {
     return o;
   }
 
-  _cellMenu(e, r, i, isNew) {
+  _canEditCellValue(r, isNew, value) {
+    return (this.editable || isNew) && (isNew || !this.deletedRows.has(r))
+      && !value?.__blob && !isTruncatedCellText(value);
+  }
+
+  _openCellValue(r, i, isNew) {
+    this.commitEditor();
+    const rows = isNew ? this.newRows : this.rows;
+    const row = rows[r];
+    const column = this.columns[i];
+    const value = this._currentVal(r, i, isNew);
+    if (value && typeof value === 'object' && value.__blob) {
+      const pk = this._pkOf(r, isNew);
+      const context = pk && this.opts.copyContext;
+      return cellViewer(column.name, value, context && { ...context, column: column.name, pk });
+    }
+    return openCellValueDialog({
+      column, value, truncated: isTruncatedCellText(value),
+      onClose: () => this.wrap.focus({ preventScroll: true }),
+      onApply: this._canEditCellValue(r, isNew, value) ? (draft) => {
+        if (this.opts.isSaving?.()) return t('网格正在保存或刷新，请稍后再应用。');
+        const currentRows = isNew ? this.newRows : this.rows;
+        if (!this.wrap.isConnected || !this._canEditCellValue(r, isNew, value) || currentRows !== rows || currentRows[r] !== row
+            || this.columns[i] !== column || !Object.is(this._currentVal(r, i, isNew), value)) {
+          return t('单元格内容已变化，请关闭后重新打开。');
+        }
+        const dr = isNew ? this.rows.length + r : r;
+        this._setCell(r, i, draft, isNew, this._tdAt(dr, i));
+        return null;
+      } : null,
+    });
+  }
+
+  _cellMenu(e, r, i, isNew, inRange) {
     const v = this._currentVal(r, i, isNew);
     const canEdit = this.editable || isNew;
+    const canEditValue = this._canEditCellValue(r, isNew, v);
     const colName = this.columns[i].name;
-    const pk = this._pkOf(r, isNew);
-    const blobCtx = (v && typeof v === 'object' && v.__blob && pk && this.opts.copyContext)
-      ? { connId: this.opts.copyContext.connId, db: this.opts.copyContext.db, schema: this.opts.copyContext.schema, table: this.opts.copyContext.table, column: colName, pk }
-      : null;
     const fk = this.opts.fkMap && this.opts.fkMap[colName];
+    const copyRows = (format) => this._copyRows(format, r, isNew);
     showMenu(e.clientX, e.clientY, [
-      { label: '查看单元格', icon: 'info', onClick: () => cellViewer(colName, v === undefined ? null : v, blobCtx) },
+      {
+        label: t(canEditValue ? '编辑单元格…' : '查看单元格'),
+        icon: canEditValue ? 'edit' : 'info',
+        onClick: () => this._openCellValue(r, i, isNew),
+      },
       fk && this.opts.onJumpFk && v !== null && v !== undefined && !(typeof v === 'object') && {
         label: `跳转到 ${fk.refTable}（${fk.refColumn} = ${cellText(v).slice(0, 20)}）`,
         icon: 'link',
         onClick: () => this.opts.onJumpFk(fk, v),
       },
-      { label: '复制', icon: 'copy', onClick: () => this._copyRows('tsv', r) },
+      inRange
+        ? { label: t('复制选区'), icon: 'copy', onClick: () => this._copyRange() }
+        : { label: t('复制单元格'), icon: 'copy', onClick: () => this._copyCell(r, i, isNew) },
+      inRange && this._range?.column === i && this._columnFillMenuItem(i),
+      { label: t('复制整行'), icon: 'copy', onClick: () => copyRows('tsv') },
       { label: '复制字段名称', icon: 'copy', onClick: () => this._copyColumnNames() },
       {
         label: '复制为', icon: 'copy', submenu: [
-          { label: 'Insert 语句', onClick: () => this._copyRows('insert', r) },
-          { label: 'Update 语句', onClick: () => this._copyRows('update', r) },
+          { label: 'Insert 语句', onClick: () => copyRows('insert') },
+          { label: 'Update 语句', onClick: () => copyRows('update') },
           { sep: true },
-          { label: '制表符分隔值（数据）', onClick: () => this._copyRows('tsv', r) },
+          { label: '制表符分隔值（数据）', onClick: () => copyRows('tsv') },
           { label: '制表符分隔值（字段名称）', onClick: () => this._copyColumnNames() },
-          { label: '制表符分隔值（字段名称和数据）', onClick: () => this._copyRows('tsvHeader', r) },
+          { label: '制表符分隔值（字段名称和数据）', onClick: () => copyRows('tsvHeader') },
         ],
       },
       { sep: true },
-      { label: '复制为 CSV', icon: 'copy', onClick: () => this._copyRows('csv', r) },
-      { label: '复制为 Markdown', icon: 'copy', onClick: () => this._copyRows('markdown', r) },
+      { label: '复制为 CSV', icon: 'copy', onClick: () => copyRows('csv') },
+      { label: '复制为 Markdown', icon: 'copy', onClick: () => copyRows('markdown') },
       { sep: true },
       {
         // 有选区就画选区，否则画整个结果集——用户多半是先选了一片数字才想看图
@@ -1025,10 +1104,6 @@ export class DataGrid {
         onClick: () => this._openChart(),
       },
       { sep: true },
-      canEdit && { label: '编辑', icon: 'edit', onClick: () => {
-        const td = this._tdAt(isNew ? this.rows.length + r : r, i);
-        if (td) this._beginEdit(td, r, i, isNew);
-      } },
       canEdit && { label: '设为 NULL', onClick: () => {
         this._setCell(r, i, null, isNew, this._tdAt(isNew ? this.rows.length + r : r, i));
       } },
@@ -1049,32 +1124,58 @@ export class DataGrid {
   }
 
   // ---------- 多格式复制 ----------
+  async _writeCopyText(text, message) {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast.success(message);
+    } catch (e) {
+      toast.error(t('复制失败：{message}', { message: e.message }));
+    }
+  }
+
+  _copyCell(r, ci, isNew) {
+    return this._writeCopyText(cellText(this._currentVal(r, ci, isNew)), t('已复制单元格'));
+  }
+
+  _copyRange() {
+    const data = this._rangeRows();
+    if (!data) return;
+    const { names, rows } = data;
+    const text = this._range.column === undefined && rows.length === 1 && names.length === 1
+      ? cellText(rows[0][0])
+      : buildCopyText('tsv', names, rows, this.opts.copyContext || {});
+    return this._writeCopyText(text, t('已复制 {rows} 行 × {columns} 列', {
+      rows: rows.length, columns: names.length,
+    }));
+  }
+
   _copyColumnNames() {
     const names = this.columns.map((c) => c.name);
     navigator.clipboard.writeText(names.join('\t'));
     toast.success(`已复制 ${names.length} 个字段名称`);
   }
 
-  _copyRows(format, fallbackRow) {
-    const idxs = this.selection.size
+  _copyRows(format, fallbackRow, isNew = false) {
+    const useSelection = !isNew && this.selection.size && (fallbackRow === undefined || this.selection.has(fallbackRow));
+    const idxs = useSelection
       ? [...this.selection].sort((a, b) => a - b)
       : (fallbackRow !== undefined ? [fallbackRow] : []);
     if (!idxs.length) { toast.info('请先选中要复制的行'); return; }
     const names = this.columns.map((c) => c.name);
     const rows = idxs.map((r) => this.columns.map((_, i) => {
-      const v = this._currentVal(r, i, false);
+      const v = this._currentVal(r, i, isNew);
       return v === undefined ? null : v;
     }));
     const text = buildCopyText(format, names, rows, {
       ...(this.opts.copyContext || {}),
       pk: this.pk,
     });
-    navigator.clipboard.writeText(text);
-    toast.success(`已复制 ${rows.length} 行`);
+    return this._writeCopyText(text, t('已复制 {rows} 行', { rows: rows.length }));
   }
 
   // ---------- 新增 / 删除 ----------
   addNewRow() {
+    this.clearRange();
     this.newRows.push({ values: new Array(this.columns.length).fill(undefined) });
     this.render();
     // 聚焦新行第一个单元格。新行排在最后，大表里通常不在初始窗口内，先滚进来。
@@ -1090,9 +1191,17 @@ export class DataGrid {
 
   /** 删除选中行（已有行标记删除，新行直接移除） */
   deleteSelected() {
+    if (this._range?.column !== undefined) {
+      toast.info(t('请先点击行号选择要删除的行。'));
+      return 0;
+    }
     let n = 0;
     for (const r of this.selection) { this.deletedRows.add(r); n++; }
-    if (!n && this.newRows.length) { this.newRows.pop(); n++; } // 没选中时撤掉最后一个新行
+    if (!n && this.newRows.length) {
+      this.clearRange();
+      this.newRows.pop();
+      n++;
+    }
     this.render();
     if (this.opts.onChange) this.opts.onChange();
     return n;
@@ -1129,9 +1238,199 @@ export class DataGrid {
   //
   // 选区必须存在**数据模型**里而不是靠 DOM：虚拟滚动下选区可以跨越大量
   // 未渲染的行，统计要覆盖整个选区，不能只算屏幕上看得见的那几十行。
-  //
-  // 交互刻意避开拖拽：普通单击当前是「选中并直接进入编辑」（Navicat 习惯），
-  // 加拖选会和它打架。改用 Shift+单击 与 Shift+方向键扩展，语义清楚且不破坏原有手感。
+
+  _selectColumn(ci) {
+    const count = this.rows.length + this.newRows.length;
+    const vi = this._visibleCols().indexOf(ci);
+    if (!count || vi < 0) return false;
+    this.commitEditor();
+    this.clearRange();
+    this.selection.clear();
+    this.lastSel = null;
+    for (const row of this.tbody.querySelectorAll('tr.selected')) row.classList.remove('selected');
+    this.opts.onSelect?.([]);
+    const anchor = { dr: 0, vi };
+    this._rangeAnchor = anchor;
+    this._setFocus(this.focus?.dr ?? 0, ci, { scroll: false, select: false });
+    this._setRange(anchor, { dr: count - 1, vi }, { column: ci });
+    this.wrap.focus({ preventScroll: true });
+    toast.info(t('已选中 {rows} 行', { rows: count }));
+    return true;
+  }
+
+  _canFillColumn(ci) {
+    const column = this.columns[ci];
+    return this.editable && !!this.rows.length && !!column && !this.pk.includes(column.name)
+      && !/\b(?:(?:tiny|medium|long)?blob|(?:var)?binary|bytea|image|(?:long\s+)?raw)\b/i.test(column.type || '');
+  }
+
+  _columnFillMenuItem(ci) {
+    if (!this._canFillColumn(ci)) return null;
+    return {
+      label: t('批量填充本列…'), icon: 'edit', disabled: this.opts.isSaving?.(),
+      onClick: () => this._openColumnFill(ci),
+    };
+  }
+
+  _openColumnFill(ci, initialValue) {
+    if (!this._canFillColumn(ci) || this.opts.isSaving?.()) return;
+    if (this._range?.column !== ci && !this._selectColumn(ci)) return;
+    const range = this._range;
+    const rows = this.rows;
+    const column = this.columns[ci];
+    const targets = [];
+    for (let r = 0; r < rows.length; r++) {
+      if (this.deletedRows.has(r)) continue;
+      const value = this._currentVal(r, ci, false);
+      const pk = this._pkOf(r, false);
+      if (value?.__blob || !pk || Object.values(pk).some((key) => key == null)) continue;
+      targets.push({ r, row: rows[r], value });
+    }
+    if (!targets.length) { toast.info(t('本列没有可填充的行。')); return; }
+
+    return openCellValueDialog({
+      column,
+      value: initialValue,
+      bulk: {
+        description: this.opts.paged
+          ? t('将此值填充到当前页的 {rows} 行。', { rows: targets.length })
+          : t('将此值填充到当前结果集的 {rows} 行。', { rows: targets.length }),
+      },
+      onClose: () => this.wrap.focus({ preventScroll: true }),
+      onApply: (draft) => {
+        if (this.opts.isSaving?.()) return t('网格正在保存或刷新，请稍后再填充。');
+        if (!this.wrap.isConnected || !this._canFillColumn(ci) || this._range !== range || this.rows !== rows
+            || this.columns[ci] !== column || targets.some(({ r, row, value }) =>
+              rows[r] !== row || this.deletedRows.has(r) || !Object.is(this._currentVal(r, ci, false), value))) {
+          return t('当前选区已变化，请重新选中列后再填充。');
+        }
+        let changed = 0;
+        for (const { r, value } of targets) {
+          const current = value == null ? null : String(value);
+          if (current === draft) continue;
+          this._setCell(r, ci, draft, false, null, { notify: false });
+          changed++;
+        }
+        if (changed) {
+          this._renderWindow({ force: true });
+          this._refreshCellPreview();
+          if (this.opts.onSelectionStats) this.opts.onSelectionStats(this.getSelectionStats());
+          this.opts.onChange?.();
+        }
+        toast.info(changed ? t('已填充 {rows} 行，等待保存。', { rows: changed }) : t('所选行的值相同，无需修改。'));
+        return null;
+      },
+    });
+  }
+
+  _startRangeDrag(e) {
+    if (e.pointerType !== 'mouse' || e.button !== 0 || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
+    const td = e.target.closest('td[data-c]');
+    if (!td || !this.tbody?.contains(td)) return;
+    this._finishRangeDrag();
+    const visible = this._visibleCols();
+    const anchor = { dr: Number(td.parentElement.dataset.dr), vi: visible.indexOf(Number(td.dataset.c)) };
+    const controller = new AbortController();
+    const drag = { id: e.pointerId, anchor, visible, controller, x: e.clientX, y: e.clientY };
+    this._rangeDrag = drag;
+    const options = { signal: controller.signal };
+    window.addEventListener('pointermove', (move) => {
+      if (move.pointerId !== drag.id) return;
+      if (!(move.buttons & 1)) { this._finishRangeDrag(); return; }
+      if (!drag.active) {
+        if (Math.hypot(move.clientX - drag.x, move.clientY - drag.y) < RANGE_DRAG_THRESHOLD) return;
+        this.wrap.setPointerCapture(drag.id);
+        this.wrap.focus({ preventScroll: true });
+        window.getSelection()?.removeAllRanges();
+        drag.active = true;
+        this._rangeAnchor = anchor;
+        this._setRange(anchor, anchor, { notify: false });
+      }
+      drag.x = move.clientX;
+      drag.y = move.clientY;
+      this._queueRangeDragFrame(drag);
+    }, options);
+    window.addEventListener('pointerup', (up) => {
+      if (up.pointerId !== drag.id || up.button !== 0) return;
+      if (drag.active) {
+        drag.x = up.clientX;
+        drag.y = up.clientY;
+        this._updateRangeDrag(drag, { scroll: false });
+      }
+      this._finishRangeDrag();
+    }, options);
+    const cancel = (event) => { if (event.pointerId === drag.id) this._finishRangeDrag(); };
+    window.addEventListener('pointercancel', cancel, options);
+    this.wrap.addEventListener('lostpointercapture', cancel, options);
+    window.addEventListener('blur', () => this._finishRangeDrag(), options);
+  }
+
+  _queueRangeDragFrame(drag) {
+    if (drag.frame) return;
+    drag.frame = requestAnimationFrame(() => {
+      drag.frame = null;
+      if (this._updateRangeDrag(drag)) this._queueRangeDragFrame(drag);
+    });
+  }
+
+  _updateRangeDrag(drag, { scroll = true } = {}) {
+    const rect = this.wrap.getBoundingClientRect();
+    const left = rect.left + this.wrap.clientLeft;
+    const top = rect.top + this.wrap.clientTop + this._theadHeight();
+    const right = left + this.wrap.clientWidth;
+    const bottom = rect.top + this.wrap.clientTop + this.wrap.clientHeight;
+    const header = this.tbody.previousElementSibling.rows[0];
+    const dataLeft = header.cells[0].getBoundingClientRect().right;
+    if (bottom <= top || right <= dataLeft) return false;
+
+    const edgeSpeed = (value, min, max) => {
+      const edge = Math.min(RANGE_SCROLL_EDGE, (max - min) / 2);
+      if (value < min + edge) return -Math.min(30, Math.ceil(min + edge - value));
+      if (value > max - edge) return Math.min(30, Math.ceil(value - (max - edge)));
+      return 0;
+    };
+    const oldLeft = this.wrap.scrollLeft;
+    const oldTop = this.wrap.scrollTop;
+    const dx = edgeSpeed(drag.x, left, right);
+    if (scroll) {
+      this.wrap.scrollLeft += dx;
+      this.wrap.scrollTop += edgeSpeed(drag.y, top, bottom);
+    }
+    const scrolled = this.wrap.scrollLeft !== oldLeft || this.wrap.scrollTop !== oldTop;
+    if (scrolled) this._renderWindow();
+
+    // 指针在网格外或粘性表头上时，取靠近它的可见数据单元格。
+    const bodyRect = this.tbody.getBoundingClientRect();
+    const dataRight = Math.min(right, bodyRect.right) - 1;
+    const dataBottom = Math.min(bottom, bodyRect.bottom) - 1;
+    if (dataRight < dataLeft || dataBottom < top) return false;
+    const firstScrollable = dx < 0 && this.wrap.scrollLeft > 0
+      ? header.cells[this.frozenCount].getBoundingClientRect().right
+      : dataLeft;
+    const x = Math.min(dataRight, Math.max(firstScrollable + 1, drag.x));
+    const y = Math.min(dataBottom, Math.max(top + 1, drag.y));
+    const td = document.elementFromPoint(x, y)?.closest('td[data-c]');
+    if (td && this.tbody.contains(td)) {
+      const dr = Number(td.parentElement.dataset.dr);
+      const vi = drag.visible.indexOf(Number(td.dataset.c));
+      const end = this._range.b;
+      if (end.dr !== dr || end.vi !== vi) this._setRange(drag.anchor, { dr, vi }, { notify: false });
+    }
+    return scrolled;
+  }
+
+  _finishRangeDrag(keepSelection = true) {
+    const drag = this._rangeDrag;
+    if (!drag) return;
+    this._rangeDrag = null;
+    drag.controller.abort();
+    if (drag.frame) cancelAnimationFrame(drag.frame);
+    // pointerup 后由浏览器释放捕获，让拖动结束产生的 click 落在容器上。
+    if (!drag.active || !keepSelection) return;
+    const { dr, vi } = this._range.b;
+    this._setFocus(dr, drag.visible[vi], { scroll: false, select: false });
+    if (this.opts.onSelectionStats) this.opts.onSelectionStats(this.getSelectionStats());
+  }
 
   /** 选区（含端点），坐标是 显示行序号 × 可见列位置 */
   _normalizedRange() {
@@ -1143,13 +1442,15 @@ export class DataGrid {
     };
   }
 
-  _setRange(anchor, focus) {
-    this._range = anchor && focus ? { a: anchor, b: focus } : null;
+  _setRange(anchor, focus, { notify = true, column } = {}) {
+    this._range = anchor && focus ? { a: anchor, b: focus, column } : null;
     this._paintRange();
-    if (this.opts.onSelectionStats) this.opts.onSelectionStats(this.getSelectionStats());
+    if (notify && this.opts.onSelectionStats) this.opts.onSelectionStats(this.getSelectionStats());
   }
 
   clearRange() {
+    this._finishRangeDrag(false);
+    this._rangeAnchor = null;
     if (!this._range) return;
     this._range = null;
     this._paintRange();
@@ -1158,14 +1459,23 @@ export class DataGrid {
 
   /** 只给渲染窗口内的单元格上色；滚动后 _renderWindow 会再调一次 */
   _paintRange() {
-    for (const td of this.wrap.querySelectorAll('td.cell-range')) td.classList.remove('cell-range');
     const range = this._normalizedRange();
+    this.wrap.classList.toggle('has-cell-range', !!range);
+    for (const th of this.tbody.previousElementSibling.rows[0].cells) {
+      const button = th.querySelector('.grid-column-name');
+      if (!button) continue;
+      const selected = Number(th.dataset.c) === this._range?.column;
+      th.classList.toggle('column-selected', selected);
+      button.setAttribute('aria-pressed', String(selected));
+    }
+    for (const td of this.tbody.querySelectorAll('td.cell-range')) td.classList.remove('cell-range');
     if (!range) return;
-    const visible = this._visibleCols();
-    for (let dr = range.r1; dr <= range.r2; dr++) {
+    for (const tr of this.tbody.querySelectorAll('tr[data-dr]')) {
+      const dr = Number(tr.dataset.dr);
+      if (dr < range.r1 || dr > range.r2) continue;
+      // 第一格是行号，后面的单元格已按可见列顺序渲染。
       for (let vi = range.v1; vi <= range.v2; vi++) {
-        const td = this._tdAt(dr, visible[vi]);
-        if (td) td.classList.add('cell-range');
+        tr.cells[vi + 1]?.classList.add('cell-range');
       }
     }
   }
@@ -1357,6 +1667,12 @@ export class DataGrid {
     ].filter(Boolean);
 
     showMenu(e.clientX, e.clientY, [
+      { label: t('选中整列'), onClick: () => this._selectColumn(ci) },
+      { label: t('复制整列'), icon: 'copy', onClick: () => {
+        if (this._range?.column === ci || this._selectColumn(ci)) return this._copyRange();
+      } },
+      this._columnFillMenuItem(ci),
+      { sep: true },
       {
         label: hasSort ? `排序（当前 ${this.sortList.length} 列）` : '排序',
         icon: 'filter',
@@ -1381,6 +1697,7 @@ export class DataGrid {
   }
 
   _emitSort() {
+    this.clearRange();
     if (this.opts.onSort) this.opts.onSort(this.sortList.map((item) => ({ ...item })));
     else this.render();
   }

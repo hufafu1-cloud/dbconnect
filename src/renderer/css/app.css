@@ -436,9 +436,8 @@ body {
 .grid-wrap { flex: 1; min-height: 0; overflow: auto; position: relative; background: var(--panel); }
 .grid-wrap:focus { outline: none; }
 .grid td.cell-focus { box-shadow: inset 0 0 0 2px var(--accent); }
-/* 单元格区域选择（Shift+单击 / Shift+方向键） */
-.grid td.cell-range { background: var(--selected); }
-.grid tbody tr:hover td.cell-range { background: var(--selected-strong); }
+.grid tbody td[data-c] { user-select: none; }
+.grid-wrap.has-cell-range .grid tbody td.cell-range { background: var(--selected-strong) !important; }
 .grid-stats {
   display: inline-flex; align-items: center; gap: 10px;
   padding: 0 8px; font-size: 11.5px; color: var(--accent-dark);
@@ -493,6 +492,13 @@ body {
   cursor: default;
 }
 .grid thead th .th-inner { display: flex; align-items: center; gap: 4px; }
+.grid-column-name, .grid-column-sort {
+  min-width: 0; padding: 0; border: 0; background: transparent; color: inherit; font: inherit;
+}
+.grid-column-name { flex: 1; text-align: left; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.grid-column-sort { flex: 0 0 18px; font-size: 11px; cursor: pointer; color: var(--text-muted); }
+.grid-column-sort:hover { color: var(--accent-dark); }
+.grid thead th.column-selected { background: var(--selected-strong); }
 .grid thead th .sort-mark { color: var(--accent); font-size: 10px; }
 /* 多列排序时标出优先级，否则看不出先按哪一列排 */
 .grid thead th .sort-order {
@@ -519,7 +525,7 @@ body {
 }
 .grid thead th.col-frozen { z-index: 4; background: var(--th-bg); }
 .grid tbody tr:hover td.col-frozen { background: var(--hover-row); }
-.grid tbody tr.selected td.col-frozen { background: var(--selected); }
+.grid-wrap:not(.has-cell-range) .grid tbody tr.selected td.col-frozen { background: var(--selected); }
 .grid th.col-frozen-last, .grid td.col-frozen-last { border-right: 1px solid var(--border); }
 /* 列拖拽调序的插入位置提示 */
 .grid thead th.col-dragging { opacity: 0.5; }
@@ -545,7 +551,7 @@ body {
 /* 虚拟滚动的上下占位行：只负责撑出滚动高度，不能有边框/内边距，也不能吃 hover 高亮 */
 .grid tbody tr.grid-spacer td { padding: 0; border: 0; height: 0; }
 .grid tbody tr.grid-spacer:hover td { background: transparent; }
-.grid tbody tr.selected td { background: var(--selected) !important; }
+.grid-wrap:not(.has-cell-range) .grid tbody tr.selected td { background: var(--selected) !important; }
 .grid tbody tr.selected td.rownum { background: var(--selected-strong) !important; }
 .grid td.cell-modified { background: var(--cell-modified) !important; }
 .grid tbody tr.row-new td { background: var(--row-new); }
@@ -1145,6 +1151,19 @@ li.CodeMirror-hint-active { background: var(--accent); color: #fff; }
 .modal-foot .spring { flex: 1; }
 .modal-foot .btn { flex-shrink: 0; white-space: nowrap; }
 
+.export-options, .export-fields { display: grid; gap: 12px; min-width: 0; }
+.export-fields { border: 0; padding: 0; }
+.export-fields legend { padding: 0; margin-bottom: 8px; font-weight: 600; }
+.export-field { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 8px; align-items: center; }
+.export-field[hidden], .export-status:empty { display: none; }
+.export-choices { display: flex; flex-wrap: wrap; gap: 16px; }
+.export-advanced { border-top: 1px solid var(--border-light); padding-top: 10px; }
+.export-advanced summary { cursor: pointer; color: var(--text-muted); }
+.export-advanced[open] summary { margin-bottom: 8px; }
+.export-advanced .export-detail { margin-top: 5px; }
+.export-detail, .export-status { color: var(--text-muted); font-size: 12px; }
+.export-status { white-space: pre-wrap; overflow-wrap: anywhere; }
+
 /* Navicat NCX connection import preview */
 .ncx-import { min-width: 0; }
 .ncx-summary { display: flex; justify-content: space-between; gap: 16px; margin-bottom: 10px; color: var(--text-muted); }
@@ -1463,6 +1482,36 @@ li.CodeMirror-hint-active { background: var(--accent); color: #fff; }
   border: 1px solid var(--border); border-radius: 6px; padding: 10px;
   white-space: pre-wrap; overflow: auto; user-select: text; background: var(--panel-2); color: var(--text);
 }
+.cell-value-overlay .modal { min-width: 0; }
+.cell-value-modes { display: flex; gap: 6px; margin-bottom: 10px; }
+.cell-value-modes[hidden] { display: none; }
+.cell-value-modes [aria-pressed="true"] { background: var(--accent-light); border-color: var(--accent); color: var(--accent-dark); }
+.cell-value-content {
+  display: block; width: 100%; max-width: none; height: clamp(145px, 46vh, 400px);
+  line-height: 1.55; overflow-wrap: anywhere;
+}
+textarea.cell-value-content { resize: vertical; min-height: 100px; max-height: 56vh; }
+.cell-value-content:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.cell-value-content[aria-invalid="true"] { border-color: var(--danger); }
+.cell-value-json { white-space: pre; }
+.cell-json-editor { padding: 0; overflow: hidden; }
+.cell-json-editor .CodeMirror { height: 100%; font: inherit; color: inherit; background: transparent; }
+.cell-json-editor .CodeMirror-lines { padding: 8px 6px; }
+.cell-json-editor:focus-within { outline: 2px solid var(--accent); outline-offset: -2px; }
+.cell-json-editor .cm-property { color: var(--accent-dark); }
+.cell-json-key { color: var(--accent-dark); }
+.cell-json-string { color: var(--text); }
+.cell-json-literal { color: var(--blob-color); }
+.cell-value-details {
+  display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 8px; color: var(--text-muted); font-size: 12px;
+}
+.cell-value-fill-description { margin-bottom: 10px; color: var(--text-muted); }
+.cell-value-length { margin-left: auto; }
+.cell-value-actions { flex-wrap: wrap; }
+.cell-value-status, .cell-value-discard { margin-top: 10px; border-radius: 6px; padding: 8px 10px; }
+.cell-value-status { background: var(--err-bg); color: var(--err-text); }
+.cell-value-discard { background: var(--warn-bg); }
+.cell-value-discard .btn { margin-left: 8px; }
 
 /* ---------- 状态栏 ---------- */
 #statusbar {

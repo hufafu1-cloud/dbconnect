@@ -5,6 +5,8 @@ import { state, emit, connLabel, objectsCacheKey } from './state.js';
 import { authorizeOperation } from './danger.js';
 import { startTask } from './taskCenter.js';
 import { hasCap } from './dbTypes.js';
+import { t } from './i18n.js';
+import { pickExportPath } from './exportMenu.js';
 
 function openConnsOptions(selected) {
   return [...state.open.keys()].map((id) =>
@@ -282,82 +284,130 @@ export async function openTransferDialog(preset) {
 
 // ---------------- 转储 SQL 文件 ----------------
 /**
- * 打开 SQL 转储对话框。
- * options.tables 传入时只转储指定表（用于表右键菜单），否则转储当前库/模式下的全部表。
+ * 分类入口重新读取当前库/模式的对象列表；对象入口使用指定表或视图。
  */
 export async function openDumpDialog(target, options = {}) {
-  const presetTables = Array.isArray(options.tables) ? options.tables : null;
-  const defaultName = options.defaultName || target.db || 'dump';
-  const file = await window.api.dlg.saveFile({
-    title: '转储 SQL 文件',
-    defaultPath: `${defaultName}.sql`,
-    filters: [{ name: 'SQL 文件', extensions: ['sql'] }],
-  });
-  if (!file) return;
+  const isView = options.allObjects === 'views' || Array.isArray(options.views);
+  const title = t(isView ? '导出视图定义' : '转储 SQL 文件');
+  const scope = [connLabel(target.connId), target.db, target.schema].filter(Boolean).join(' › ');
+  const preset = isView ? options.views : options.tables;
+  const databaseScope = !preset && !target.schema && hasCap(connTypeOf(target.connId), 'schemas');
+  const objects = [];
+  try {
+    if (preset) {
+      for (const item of preset) objects.push({ name: item.name, schema: item.schema || target.schema || null });
+    } else {
+      const schemas = databaseScope ? await window.api.db.schemas(target.connId, target.db) : [target.schema];
+      for (const schema of schemas) {
+        // PostgreSQL 的对象列表在未指定模式时回退到 public，库级转储需要逐模式读取。
+        const listed = await window.api.db.objects(target.connId, target.db, schema);
+        for (const item of (isView ? listed.views : listed.tables) || []) {
+          objects.push({ name: item.name, schema: item.schema || schema || null });
+        }
+      }
+    }
+    if (!objects.length) {
+      const kind = t(isView ? '视图' : '表');
+      toast.info(t(target.schema ? '当前模式没有{kind}' : '当前库没有{kind}', { kind }));
+      return;
+    }
+  } catch (error) {
+    toast.error(t('无法准备导出：{message}', { message: error.message }));
+    return;
+  }
 
-  const chkDrop = el('input', { type: 'checkbox' }); chkDrop.checked = true;
-  const chkData = el('input', { type: 'checkbox' }); chkData.checked = options.includeData !== false;
+  const baseName = options.defaultName || target.schema || target.db || 'dump';
+  const defaultName = isView ? `${Array.isArray(options.views) ? objects[0].name : baseName}-views` : baseName;
+  const contentGroup = `dump-content-${crypto.randomUUID()}`;
+  const structure = el('input', { type: 'radio', name: contentGroup });
+  const withData = el('input', { type: 'radio', name: contentGroup, checked: true });
+  const rebuild = el('input', { type: 'checkbox' });
+  const controls = el('fieldset', { class: 'export-fields' },
+    el('legend', {}, t('导出内容')),
+    el('div', { class: 'export-choices' },
+      el('label', { class: 'form-check' }, structure, t('仅结构')),
+      el('label', { class: 'form-check' }, withData, t('结构和数据'))),
+    el('details', { class: 'export-advanced' }, el('summary', {}, t('高级选项')),
+      el('label', { class: 'form-check' }, rebuild, t('重建同名表')),
+      el('div', { class: 'export-detail' }, t('运行导出的文件时，会先删除同名表及其数据，再创建表。'))));
+  const output = el('div', { class: 'export-status' });
   const { bar, text, fill } = progressBarPair();
-  let running = false;
-  let preparing = false;
+  text.setAttribute('role', 'status');
+  let busy = false;
+  let completed = false;
+  const schemaNames = databaseScope ? [...new Set(objects.map((item) => item.schema))] : [];
 
-  const m = openModal({
-    title: `转储 SQL — ${connLabel(target.connId)} › ${target.db || ''}${target.schema ? ' › ' + target.schema : ''}${presetTables && presetTables.length === 1 ? ' › ' + presetTables[0].name : ''}`,
-    body: el('div', { style: { display: 'flex', flexDirection: 'column', gap: '10px', width: '460px' } },
-      el('div', { style: { fontSize: '12.5px' } }, el('b', {}, '输出: '), file),
-      el('div', { style: { display: 'flex', gap: '16px' } },
-        el('label', { class: 'form-check' }, chkDrop, '包含 DROP TABLE'),
-        el('label', { class: 'form-check' }, chkData, '包含数据 (INSERT)')),
-      bar, text),
+  const modal = openModal({
+    title: `${title} — ${scope}`,
+    width: 500,
+    beforeClose: () => !busy,
+    body: el('div', { class: 'export-options' },
+      el('div', {}, t(isView ? '导出 {count} 个视图的定义' : '转储 {count} 个表', { count: objects.length }),
+        objects.length === 1 ? `（${objects[0].name}）` : ''),
+      databaseScope ? el('div', { class: 'export-status' }, t('包含 {count} 个模式：{schemas}', {
+        count: schemaNames.length, schemas: schemaNames.join('、'),
+      })) : null,
+      isView ? el('div', { class: 'export-detail' }, t('导出内容：仅定义')) : controls,
+      output, bar, text),
     buttons: [
-      { label: '关闭', onClick: () => !running && !preparing },
-      { label: '开始转储', primary: true, onClick: () => { run(); return false; } },
+      { label: t('关闭') },
+      { label: t('选择保存位置…'), primary: true, onClick: () => { void run(); return false; } },
     ],
   });
+  const next = modal.overlay.querySelector('.modal-foot .primary');
+  (isView ? next : withData).focus();
 
   async function run() {
-    if (running || preparing) return;
-    preparing = true;
-    let approvedDump;
+    if (busy || completed) return;
+    busy = true;
+    controls.disabled = next.disabled = true;
+    output.textContent = '';
+    text.textContent = '';
+    bar.style.display = 'none';
+    const includeData = withData.checked;
+    let task;
+    let off;
     try {
-      const tables = (presetTables || (await loadTables(target.connId, target.db, target.schema)))
-        .map((t) => ({ name: t.name, schema: t.schema || null }));
-      if (!tables.length) { toast.info('该库没有表'); return; }
-      approvedDump = await authorizeOperation('dba.dump', {
+      const file = await pickExportPath(defaultName, { label: t('SQL 文件'), ext: 'sql' });
+      if (!file) return;
+      const taskId = crypto.randomUUID();
+      const approvedDump = await authorizeOperation('dba.dump', {
         connId: target.connId,
-        db: target.db, schema: target.schema || null, tables, file,
-        includeDrop: chkDrop.checked, includeData: chkData.checked,
+        db: target.db, schema: target.schema || null, file, taskId,
+        ...(isView ? { views: objects } : { tables: objects, includeDrop: rebuild.checked, includeData }),
       });
-    } catch (e) {
-      toast.error('转储安全检查失败：\n' + e.message, 15000);
-      text.textContent = '失败：' + e.message;
-      return;
-    } finally {
-      preparing = false;
-    }
-    if (!approvedDump) return;
-    running = true;
-    bar.style.display = '';
-    const task = startTask({ title: '转储 SQL 文件', kind: 'dump', connName: connLabel(target.connId) });
-    const off = window.api.dba.onProgress((p) => {
-      if (p.taskId) return;
-      if (p.tablesTotal) fill.style.width = Math.round((p.tablesDone / p.tablesTotal) * 100) + '%';
-      text.textContent = `[${p.tablesDone}/${p.tablesTotal}] ${p.table || ''} — ${p.phase}${p.rows ? ` (${p.rows.toLocaleString()} 行)` : ''}`;
-      task.progress(text.textContent, p.tablesTotal ? (p.tablesDone / p.tablesTotal) * 100 : undefined);
-    });
-    try {
+      if (!approvedDump) return;
+      output.textContent = t('输出文件：{file}', { file });
+      bar.style.display = '';
+      fill.style.width = '0%';
+      text.textContent = t('正在读取对象…');
+      task = startTask({ title, kind: 'dump', connName: connLabel(target.connId) });
+      off = window.api.dba.onProgress((p) => {
+        if (p.tablesTotal) fill.style.width = Math.round((p.tablesDone / p.tablesTotal) * 100) + '%';
+        text.textContent = `[${p.tablesDone}/${p.tablesTotal}] ${p.table || ''} — ${p.phase}${p.rows ? ` (${p.rows.toLocaleString()} 行)` : ''}`;
+        task.progress(text.textContent, p.tablesTotal ? (p.tablesDone / p.tablesTotal) * 100 : undefined);
+      }, taskId);
       const r = await window.api.dba.dump(target.connId, approvedDump);
-      const mode = chkData.checked ? '结构和数据' : '仅结构';
-      toast.success(`转储完成（${mode}）：${r.tables} 个表，${r.rows.toLocaleString()} 行\n${r.file}`, 8000);
-      text.textContent = `完成（${mode}）：${r.tables} 个表，${r.rows.toLocaleString()} 行`;
+      completed = true;
+      const summary = isView
+        ? t('已导出 {count} 个视图定义', { count: r.views })
+        : t('转储完成（{mode}）：{count} 个表，{rows} 行', {
+            mode: t(includeData ? '结构和数据' : '仅结构'), count: r.tables, rows: r.rows.toLocaleString(),
+          });
+      const warning = (r.warnings || []).join('\n');
+      fill.style.width = '100%';
+      text.textContent = warning ? `${summary}\n${warning}` : summary;
+      if (warning) toast.info(`${text.textContent}\n${r.file}`, 10000);
+      else toast.success(`${summary}\n${r.file}`, 8000);
       task.done(text.textContent);
     } catch (e) {
-      toast.error('转储失败：\n' + e.message, 15000);
-      text.textContent = '失败：' + e.message;
-      task.fail(e);
+      text.textContent = t('导出失败：\n{message}', { message: e.message });
+      toast.error(text.textContent, 15000);
+      task?.fail(e);
     } finally {
-      off();
-      running = false;
+      off?.();
+      busy = false;
+      controls.disabled = next.disabled = completed;
     }
   }
 }

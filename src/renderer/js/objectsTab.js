@@ -137,9 +137,8 @@ function renderToolbar() {
       mk('importIcon', '导入向导', () => current && actions.importTable({ ...current, table: selected ? selected.name : undefined })),
       mk('exportIcon', '导出向导', async () => {
         if (!selected) { toast.info('请先选中一个表'); return; }
-        const { showTableExportMenu } = await import('./exportMenu.js');
-        const r = toolbarEl.getBoundingClientRect();
-        showTableExportMenu(r.left + 200, r.bottom + 4, targetOf(selected));
+        const { openTableExportDialog } = await import('./exportMenu.js');
+        openTableExportDialog(targetOf(selected));
       }),
     );
   } else if (k === 'view') {
@@ -458,13 +457,10 @@ function rowMenu(e, it) {
       { label: '生成 SQL', icon: 'query', submenu: actions.generatedSqlSubmenu(t, isView) },
       { sep: true },
       !isView && { label: '导入向导…', icon: 'importIcon', onClick: () => actions.importTable(t) },
-      !isView && { label: '转储 SQL 文件', icon: 'exportIcon', submenu: [
-        { label: '结构和数据…', onClick: () => actions.dumpTable(t, true) },
-        { label: '仅结构…', onClick: () => actions.dumpTable(t, false) },
-      ] },
+      !isView && { label: '转储 SQL 文件…', icon: 'exportIcon', onClick: () => actions.dumpTable(t) },
       { label: '导出向导…', icon: 'exportIcon', onClick: async () => {
-        const { showTableExportMenu } = await import('./exportMenu.js');
-        showTableExportMenu(mx, my, t);
+        const { openTableExportDialog } = await import('./exportMenu.js');
+        openTableExportDialog(t);
       } },
       { label: '复制名称', icon: 'copy', onClick: () => navigator.clipboard.writeText(t.table) },
       { sep: true },

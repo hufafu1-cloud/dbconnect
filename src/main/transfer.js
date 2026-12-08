@@ -1,9 +1,11 @@
 // DBA 工具：数据传输（跨连接/跨方言）、转储 SQL 文件、运行 SQL 文件
 const fs = require('fs');
+const { once } = require('events');
+const { finished } = require('stream/promises');
 const ddl = require('./db/ddl');
 const { splitSql, excerpt } = require('./db/sqlutil');
 const { valueLiteral } = require('./db/valueLiteral');
-const { tableProjection } = require('./exporter');
+const { tableProjection, tempPath, promoteTemp } = require('./exporter');
 
 /** 原始分页读取（不做展示用清洗），自动剔除 Oracle 分页辅助列 RN__ */
 async function fetchRawPage(ad, db, schema, table, columns, pkCols, page, pageSize) {
@@ -126,37 +128,65 @@ async function runTransfer(srcAd, dstAd, args, progress) {
  * 转储 SQL 文件（结构 + 数据）；同方言还原最稳
  * args: {db, schema, tables, file, includeDrop, includeData, batchSize}
  */
+async function writeDumpFile(file, render) {
+  const temp = tempPath(file);
+  const stream = fs.createWriteStream(temp, { encoding: 'utf8', flags: 'wx' });
+  const completion = finished(stream);
+  // 读取数据库期间文件流也可能失败；先监听，结束时再传播原始错误。
+  completion.catch(() => {});
+  const write = async (line) => {
+    if (stream.destroyed) await completion;
+    if (!stream.write(line + '\r\n')) await once(stream, 'drain');
+  };
+  try {
+    const result = await render(write);
+    stream.end();
+    await completion;
+    await promoteTemp(temp, file);
+    return result;
+  } catch (error) {
+    stream.destroy();
+    await completion.catch(() => {});
+    await fs.promises.rm(temp, { force: true }).catch(() => {});
+    throw error;
+  }
+}
+
+function dumpComment(text) {
+  return String(text || '').replace(/[\r\n]/g, ' ');
+}
+
 async function dumpSql(ad, args, progress) {
   const { db, schema, tables, file, includeDrop = true, includeData = true, batchSize = 1000 } = args;
-  const ws = fs.createWriteStream(file, { encoding: 'utf8' });
-  const w = (s) => ws.write(s + '\r\n');
-  let totalRows = 0;
-  try {
-    w('-- DBPanda SQL 转储');
-    w(`-- 数据库: ${db || ''}${schema ? ' / ' + schema : ''}`);
-    w(`-- 时间: ${new Date().toLocaleString('zh-CN')}`);
-    w('');
+  if (!Array.isArray(tables) || !tables.length) throw new Error('没有可转储的表');
+  return writeDumpFile(file, async (write) => {
+    let totalRows = 0;
+    await write('-- DBPanda SQL 转储');
+    await write(`-- 数据库: ${dumpComment(db)}${schema ? ' / ' + dumpComment(schema) : ''}`);
+    await write(`-- 时间: ${new Date().toLocaleString('zh-CN')}`);
+    await write('');
     let done = 0;
     for (const t of tables) {
       const table = typeof t === 'string' ? t : t.name;
       const sch = (typeof t === 'object' && t.schema) || schema;
-      progress({ table, phase: '结构', tablesDone: done, tablesTotal: tables.length, rows: totalRows });
+      const objectName = sch ? `${sch}.${table}` : table;
+      progress({ table: objectName, phase: '结构', tablesDone: done, tablesTotal: tables.length, rows: totalRows });
       const info = await ad.tableInfo(db, sch, table);
       const T = ad.qualify(db, sch, table);
-      w('-- ----------------------------');
-      w(`-- 表 ${table}`);
-      w('-- ----------------------------');
+      await write('-- ----------------------------');
+      await write(`-- 表 ${dumpComment(objectName)}`);
+      await write('-- ----------------------------');
       if (includeDrop) {
-        if (ad.dialect === 'oracle') w(`-- DROP TABLE ${T}; -- Oracle 模式请按需手动放开`);
-        else w(`DROP TABLE IF EXISTS ${T};`);
+        if (ad.dialect === 'oracle') await write(`-- DROP TABLE ${dumpComment(T)}; -- Oracle 模式请按需手动放开`);
+        else await write(`DROP TABLE IF EXISTS ${T};`);
       }
       let createSql = info.ddl;
       if (!createSql) {
         const model = ddl.infoToModel(info, table, ad.dialect);
         createSql = ddl.buildCreateTable(ad, db, sch, model).sqls.join(';\r\n');
       }
-      w(createSql.replace(/;?\s*$/, ';'));
-      w('');
+      await write(createSql.replace(/;?\s*$/, ';'));
+      await write('');
       if (includeData) {
         const pkCols = info.pk || [];
         let page = 1;
@@ -166,21 +196,99 @@ async function dumpSql(ad, args, progress) {
           const colSql = r.columns.map((c) => ad.quoteIdent(c.name)).join(', ');
           const columnTypes = withMetaTypes(r.columns, info.columns).map((column) => column.type);
           for (const row of r.rows) {
-            w(`INSERT INTO ${T} (${colSql}) VALUES (${row.map((v, i) => valueLiteral(ad, v, columnTypes[i])).join(', ')});`);
+            await write(`INSERT INTO ${T} (${colSql}) VALUES (${row.map((v, i) => valueLiteral(ad, v, columnTypes[i])).join(', ')});`);
           }
           totalRows += r.rows.length;
-          progress({ table, phase: '数据', tablesDone: done, tablesTotal: tables.length, rows: totalRows });
+          progress({ table: objectName, phase: '数据', tablesDone: done, tablesTotal: tables.length, rows: totalRows });
           if (r.rows.length < batchSize) break;
           page++;
         }
-        w('');
+        await write('');
       }
       done++;
     }
-  } finally {
-    await new Promise((res) => ws.end(res));
+    return { tables: tables.length, rows: totalRows, file };
+  });
+}
+
+async function orderViewDefinitions(ad, db, schema, views, warnings) {
+  if (views.length < 2) return views;
+  if (!ad.viewDependencies || views.some((view) => view.schema !== schema)) {
+    warnings.push('无法确定视图依赖顺序。还原时请先创建被引用的对象。');
+    return views;
   }
-  return { tables: tables.length, rows: totalRows, file };
+  let dependencies;
+  try {
+    dependencies = await ad.viewDependencies(db, schema);
+  } catch (error) {
+    warnings.push(`读取视图依赖失败，请在还原前核对顺序：${error.message}`);
+    return views;
+  }
+  const byName = new Map(views.map((view) => [view.name, view]));
+  const pending = new Map(views.map((view) => [view.name, new Set()]));
+  const dependents = new Map(views.map((view) => [view.name, new Set()]));
+  for (const { name, dependsOn } of dependencies) {
+    if (!byName.has(name) || !byName.has(dependsOn)) continue;
+    pending.get(name).add(dependsOn);
+    dependents.get(dependsOn).add(name);
+  }
+  const ready = views.filter((view) => !pending.get(view.name).size);
+  for (const view of ready) {
+    for (const name of dependents.get(view.name)) {
+      const remaining = pending.get(name);
+      remaining.delete(view.name);
+      if (!remaining.size) ready.push(byName.get(name));
+    }
+  }
+  if (ready.length !== views.length) {
+    warnings.push('部分视图存在循环依赖，请在还原前核对顺序。');
+    ready.push(...views.filter((view) => pending.get(view.name).size));
+  }
+  return ready;
+}
+
+async function dumpViewDefinitions(ad, { db, schema = null, views, file }, progress) {
+  if (!Array.isArray(views) || !views.length) throw new Error('没有可导出的视图');
+  const selected = new Map();
+  for (const view of views) {
+    if (typeof view?.name !== 'string' || !view.name.trim()) throw new Error('视图名称无效');
+    const target = { name: view.name, schema: view.schema || schema };
+    selected.set(JSON.stringify([target.schema, target.name]), target);
+  }
+  const warnings = [];
+  const ordered = await orderViewDefinitions(ad, db, schema, [...selected.values()], warnings);
+  const definitions = [];
+  const failures = [];
+  for (const view of ordered) {
+    const table = view.schema ? `${view.schema}.${view.name}` : view.name;
+    progress({ table, phase: '读取视图定义', tablesDone: definitions.length + failures.length, tablesTotal: ordered.length });
+    try {
+      let sql = String(await ad.viewDdl(db, view.schema, view.name) || '').trim();
+      if (!sql) throw new Error('未能读取该视图的 DDL');
+      const comments = /^(?:(?:--[^\r\n]*(?:\r?\n|$)|\/\*[\s\S]*?\*\/)\s*)*/.exec(sql)[0];
+      const definition = sql.slice(comments.length);
+      if (/^CREATE\s+TABLE\b/i.test(definition)) throw new Error('对象已不是视图');
+      if (ad.dialect === 'mssql') sql = comments + definition.replace(/^ALTER(\s+VIEW\b)/i, 'CREATE$1');
+      definitions.push({ table, sql });
+    } catch (error) {
+      failures.push(`${table}：${error.message}`);
+    }
+  }
+  if (failures.length) throw new Error(`${failures.length} 个视图定义读取失败，未写入文件。\n${failures.join('\n')}`);
+
+  return writeDumpFile(file, async (write) => {
+    await write('-- DBPanda 视图定义');
+    await write(`-- 数据库: ${dumpComment(db)}${schema ? ' / ' + dumpComment(schema) : ''}`);
+    await write('-- 还原前请确保被引用的表和未包含在脚本中的视图已存在。');
+    for (const warning of warnings) await write(`-- ${dumpComment(warning)}`);
+    for (const { table, sql } of definitions) {
+      await write('');
+      await write(`-- 视图 ${dumpComment(table)}`);
+      await write(/;\s*$/.test(sql) ? sql : `${sql}\r\n;`);
+      if (ad.dialect === 'mssql') await write('GO');
+    }
+    return { views: definitions.length, file, warnings };
+  });
 }
 
 /**
@@ -328,4 +436,4 @@ async function runSqlFile(ad, args, progress) {
   };
 }
 
-module.exports = { runTransfer, dumpSql, runSqlFile, valueLiteral };
+module.exports = { runTransfer, dumpSql, dumpViewDefinitions, runSqlFile, valueLiteral };

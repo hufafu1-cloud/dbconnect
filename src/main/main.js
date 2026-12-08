@@ -420,8 +420,18 @@ app.whenReady().then(async () => {
             g2.showAllColumns();
 
             // 多列排序：Shift 追加，序号标出优先级
-            g2._toggleSort('a', false);
-            g2._toggleSort('b', true);
+            const headerA = colHost.querySelector('thead th[data-c="0"]');
+            headerA.querySelector('.grid-column-name').click();
+            let copiedColumn;
+            g2._writeCopyText = (text) => { copiedColumn = text.split('\\r\\n'); };
+            g2.wrap.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true, cancelable: true }));
+            out.columnSelection = sorted.length === 0 && headerA.classList.contains('column-selected')
+              && copiedColumn?.length === 300 && copiedColumn[0] === '0' && copiedColumn.at(-1) === '299';
+            out.readonlyColumnCopy = !g2._canFillColumn(0);
+            headerA.querySelector('.grid-column-sort').click();
+            out.sortClearsColumnSelection = !g2._range;
+            colHost.querySelector('thead th[data-c="1"] .grid-column-sort')
+              .dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }));
             out.sortList = g2.sortList.map((s) => s.col + ':' + s.dir).join(',');
             out.sortEmitted = sorted.length;
             // 真实流程里 onSort 会触发重新查询再渲染；这里手动渲染一次再看标记
@@ -513,6 +523,85 @@ app.whenReady().then(async () => {
             const small = new DataGrid(smallHost, {});
             small.setData({ columns, rows: rows.slice(0, 100), pk: ['id'] });
             out.renderedSmall = small.tbody.querySelectorAll('tr[data-dr]').length;
+
+            // JSON 格式化必须保留原始数值，编辑只加入网格的待保存修改。
+            small.opts.editable = true;
+            const json = '{"id":9223372036854775807,"value":1.2300e+99}';
+            small.setData({ columns: [columns[0], { name: 'doc', type: 'json' }], rows: [[1, json]], pk: ['id'] });
+            const cellMenu = () => {
+              small._tdAt(0, 1).dispatchEvent(new MouseEvent('contextmenu', { button: 2, bubbles: true, cancelable: true }));
+              return [...document.querySelectorAll('.ctx-menu .ctx-label')];
+            };
+            const entries = cellMenu();
+            out.singleEditEntry = entries.filter((entry) => entry.textContent === '编辑单元格…').length === 1
+              && !entries.some((entry) => ['查看单元格', '行内编辑'].includes(entry.textContent));
+            entries.find((entry) => entry.textContent === '编辑单元格…').closest('.ctx-item').click();
+            const viewer = document.querySelector('.cell-value-overlay');
+            const click = (label) => [...viewer.querySelectorAll('button')]
+              .find((button) => button.textContent === label).click();
+            const input = viewer.querySelector('textarea');
+            out.cellDirectEdit = input.value === json && document.activeElement === input;
+            click('JSON');
+            const jsonEditor = viewer.querySelector('.cell-json-editor .CodeMirror').CodeMirror;
+            const formatted = jsonEditor.getValue();
+            out.jsonPrecision = formatted.includes('"id": 9223372036854775807') && formatted.includes('1.2300e+99');
+            const editJson = (text) => jsonEditor.replaceRange(text, { line: 0, ch: 0 },
+              jsonEditor.posFromIndex(jsonEditor.getValue().length), '+input');
+            editJson('{"value":1}');
+            jsonEditor.undo();
+            const save = () => [...viewer.querySelectorAll('button')].find((button) => button.textContent === '保存');
+            out.jsonUndoPristine = jsonEditor.getValue() === formatted && save().disabled;
+            click('原文');
+            out.jsonEditOriginal = viewer.querySelector('textarea') === input && input.value === json;
+            click('JSON');
+            editJson('{"value":,}');
+            click('保存');
+            out.jsonValidation = viewer.querySelector('.cell-json-editor').getAttribute('aria-invalid') === 'true'
+              && !small.isDirty();
+            editJson('null');
+            click('原文');
+            out.jsonDraftSynced = input.value === 'null' && !small.isDirty();
+            click('JSON');
+            click('保存');
+            out.jsonDraft = !viewer.isConnected && small.rows[0][1] === json
+              && small.getPendingEdits()[0]?.set.doc === 'null';
+            small.opts.editable = false;
+            const readonlyEntries = cellMenu();
+            const viewItem = readonlyEntries.find((entry) => entry.textContent === '查看单元格');
+            viewItem?.closest('.ctx-item').click();
+            const readonlyViewer = document.querySelector('.cell-value-overlay');
+            out.singleViewEntry = !!readonlyViewer && !readonlyViewer.querySelector('textarea')
+              && !readonlyEntries.some((entry) => ['编辑单元格…', '行内编辑'].includes(entry.textContent));
+            readonlyViewer?.querySelector('.modal-close').click();
+
+            // 填充当前页，包括虚拟滚动窗口外的行，并跳过新行和待删除的行。
+            small.opts.editable = true;
+            small.opts.paged = true;
+            const fillRows = Array.from({ length: 220 }, (_, i) => [i + 1, json, 'untouched']);
+            small.setData({ columns: [columns[0], { name: 'doc', type: 'json' }, columns[1]], rows: fillRows, pk: ['id'] });
+            small.newRows.push({ values: [221, json, 'new'] });
+            small.deletedRows.add(4);
+            small._setCell(5, 2, 'draft', false, small._tdAt(5, 2));
+            let fillNotifications = 0;
+            small.opts.onChange = () => { fillNotifications++; };
+            smallHost.querySelector('thead th[data-c="1"] .grid-column-name').click();
+            small.wrap.dispatchEvent(new KeyboardEvent('keydown', { key: '{', bubbles: true, cancelable: true }));
+            const fillDialog = document.querySelector('.cell-value-overlay');
+            const fillInput = fillDialog?.querySelector('textarea');
+            const fill = [...fillDialog.querySelectorAll('button')].find((button) => button.textContent === '填充');
+            out.columnFillScope = fillInput.value === '{' && fillDialog.querySelector('.cell-value-fill-description').textContent.includes('219');
+            fill.click();
+            out.columnFillValidation = fillInput.getAttribute('aria-invalid') === 'true' && fillNotifications === 0;
+            fillInput.value = '{"flag":true}';
+            fillInput.dispatchEvent(new Event('input', { bubbles: true }));
+            fill.click();
+            const fillEdits = small.getPendingEdits().filter((edit) => edit.kind === 'update');
+            out.columnFillStaged = !fillDialog.isConnected && fillNotifications === 1 && fillEdits.length === 219
+              && fillEdits.every((edit) => edit.where.id !== 5 && edit.set.doc === '{"flag":true}')
+              && fillEdits.some((edit) => edit.where.id === 220) && fillRows[219][1] === json
+              && small.newRows[0].values[1] === json && fillEdits.find((edit) => edit.where.id === 6).set.name === 'draft';
+            small.setData({ columns: small.columns, rows: fillRows.slice(0, 3), pk: ['id'] });
+            out.newPageClearsColumn = !small._range && !smallHost.querySelector('.column-selected');
             return out;
           } finally {
             bigHost.remove();
@@ -535,6 +624,7 @@ app.whenReady().then(async () => {
           && grid.frozenHeader === '3' && grid.frozenLeft === '46px'
           && grid.colsAfterShowAll === 'dabc'
           && grid.skipHidden === 2
+          && grid.columnSelection && grid.readonlyColumnCopy && grid.sortClearsColumnSelection
           && grid.sortList === 'a:asc,b:asc' && grid.sortEmitted === 2 && grid.sortBadges === 2
           && grid.sortAfterCycle === 'b'
           && grid.afterAppend === 'b:asc,c:desc' && grid.afterRemove === 'c'
@@ -550,7 +640,11 @@ app.whenReady().then(async () => {
           && grid.textNumeric === 0 && grid.textCells === 10
           && grid.rangeCopy === '["n","txt"][[1,"t0"],[2,"t1"]]'
           && grid.rangeCleared
-          && grid.renderedSmall === 100;
+          && grid.renderedSmall === 100
+          && grid.singleEditEntry && grid.cellDirectEdit && grid.singleViewEntry
+          && grid.jsonPrecision && grid.jsonUndoPristine && grid.jsonEditOriginal
+          && grid.jsonValidation && grid.jsonDraftSynced && grid.jsonDraft
+          && grid.columnFillScope && grid.columnFillValidation && grid.columnFillStaged && grid.newPageClearsColumn;
         console.log('[SMOKE][grid]', JSON.stringify(grid));
 
         // 命令面板：命令那一半直接来自命令注册表，快捷键提示必须和注册表一致

@@ -94,6 +94,14 @@ class OracleBaseAdapter extends BaseAdapter {
     return String(ddl).trim();
   }
 
+  async viewDependencies(db) {
+    const owner = this.literal(db);
+    const rows = await this._q(`SELECT name, referenced_name FROM all_dependencies
+       WHERE owner = ${owner} AND referenced_owner = ${owner}
+         AND type = 'VIEW' AND referenced_type = 'VIEW' AND referenced_link_name IS NULL`);
+    return rows.map((row) => ({ name: row.NAME ?? row.name, dependsOn: row.REFERENCED_NAME ?? row.referenced_name }));
+  }
+
   async listAllColumns(db) {
     const rows = await this._q(
       `SELECT table_name, column_name FROM all_tab_columns

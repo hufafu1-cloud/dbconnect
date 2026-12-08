@@ -1,6 +1,6 @@
 // 查询标签页：CodeMirror SQL 编辑器 + 多结果集 + 信息面板
 import { el, iconEl, fmtCount } from './util.js';
-import { state, connLabel, connColor, objectsCacheKey, emit, setActiveTarget } from './state.js';
+import { state, connById, connLabel, connColor, objectsCacheKey, emit, setActiveTarget } from './state.js';
 import { addTab, uid } from './tabs.js';
 import { DataGrid } from './grid.js';
 import { toast, promptDialog, openModal } from './toast.js';
@@ -10,6 +10,7 @@ import { openEditorSearch, closeEditorSearch, editorSearchNext } from './editorS
 import { getSetting, updateSettings } from './settings.js';
 import { editorRunsOnF5 } from './keymaps.js';
 import { cmModeOf, formatLangOf, dialectOf, hasCap } from './dbTypes.js';
+import { t } from './i18n.js';
 
 
 let queryNo = 0;
@@ -1105,10 +1106,12 @@ export function openQueryTab(target, initialSql, opts) {
         if (!r.columns) continue;
         n++;
         const host = el('div', { style: { flex: '1', minHeight: '0', display: 'flex', flexDirection: 'column' } });
-        const editTarget = r.editTarget || null;
+        const connectionReadOnly = connById(queryConnId)?.readOnly === true;
+        const editTarget = connectionReadOnly ? null : r.editTarget || null;
         let editor = null;
         const grid = new DataGrid(host, {
           editable: !!editTarget,
+          isSaving: () => !!editor?.saving,
           onChange: () => {
             if (editor && editor.saveButton) editor.saveButton.disabled = !grid.isDirty() || editor.saving;
             syncTabDirty();
@@ -1149,14 +1152,14 @@ export function openQueryTab(target, initialSql, opts) {
                 style: { color: 'var(--green)' },
               }, '可编辑')
             : el('span', {
-                title: r.editReadonlyReason || '该查询结果为只读',
+                title: connectionReadOnly ? t('只读连接') : r.editReadonlyReason || '该查询结果为只读',
                 style: { color: 'var(--text-muted)' },
               }, '只读'),
           el('span', { class: 'spring' }),
           saveButton,
-          el('button', { class: 'pbtn', onClick: async (ev) => {
-            const { showRowsExportMenu } = await import('./exportMenu.js');
-            showRowsExportMenu(ev.clientX, ev.clientY, {
+          el('button', { class: 'pbtn', onClick: async () => {
+            const { openRowsExportDialog } = await import('./exportMenu.js');
+            openRowsExportDialog({
               connId: queryConnId, columns: r.columns, rows: r.rows, defaultName: 'result',
             });
           } }, iconEl('exportIcon'), '导出…'));
